@@ -10,7 +10,6 @@ struct ShortcutPanel: View {
     @State private var keyCode = UInt32(kVK_ANSI_K)
     @State private var error: String?
     @State private var recording = false
-    @State private var monitor: Any?
     @State private var resetConfirm = false
 
     private var candidate: ShortcutChord? { ShortcutChord(keyCode: keyCode, modifiers: modifiers) }
@@ -77,6 +76,7 @@ struct ShortcutPanel: View {
         .onAppear { select(.convert) }
         .onDisappear { stopRecording() }
         .onChange(of: manual.isPaused) { _, paused in if paused { stopRecording() } }
+        .onChange(of: manual.trusted) { _, trusted in if !trusted { stopRecording() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in stopRecording() }
         .alert("Вернуть стандартные сочетания?", isPresented: $resetConfirm) {
             Button("Отмена", role: .cancel) {}
@@ -121,40 +121,21 @@ struct ShortcutPanel: View {
     }
 
     private func startRecording() {
-        guard manual.beginShortcutRecording() else { error = "Не удалось начать запись."; return }
-        recording = true
         error = nil
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let code = event.keyCode
-            let flags = event.modifierFlags
-            let repeating = event.isARepeat
-            MainActor.assumeIsolated {
-                if code == UInt16(kVK_Escape) { stopRecording(); return }
-                if repeating { return }
-                var captured: ShortcutModifiers = []
-                if flags.contains(.control) { captured.insert(.control) }
-                if flags.contains(.option) { captured.insert(.option) }
-                if flags.contains(.shift) { captured.insert(.shift) }
-                if flags.contains(.command) { captured.insert(.command) }
-                guard let chord = ShortcutChord(keyCode: UInt32(code), modifiers: captured) else {
-                    stopRecording()
-                    error = "Недопустимое сочетание. Выбери минимум два модификатора и поддерживаемую клавишу."
-                    return
-                }
+        recording = manual.beginShortcutRecording { result in
+            stopRecording()
+            switch result {
+            case .cancelled: break
+            case .invalid: error = "Недопустимое сочетание. Выбери минимум два модификатора и поддерживаемую клавишу."
+            case .chord(let chord):
                 keyCode = chord.keyCode
                 modifiers = chord.modifiers
-                stopRecording()
             }
-            return nil
         }
-        if monitor == nil {
-            stopRecording()
-            error = "Не удалось начать запись; можно выбрать сочетание вручную."
-        }
+        if !recording { error = "Не удалось начать запись; можно выбрать сочетание вручную." }
     }
 
     private func stopRecording() {
-        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         if recording {
             recording = false
             if !manual.endShortcutRecording() { error = "Горячие клавиши приостановлены. Включи их заново." }

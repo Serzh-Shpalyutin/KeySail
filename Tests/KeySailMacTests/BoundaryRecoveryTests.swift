@@ -7,7 +7,7 @@ import KeySailCore
 @testable import KeySailMac
 
 @MainActor
-private final class LocalEditor: EditorEnvironment {
+final class LocalEditor: EditorEnvironment {
     enum Behavior { case accepts, ignores, refuses, races, losesFocus, lateSelection, keyAfterRefusal, lostCaret, revoke }
     var behavior = Behavior.accepts
     var trusted = true

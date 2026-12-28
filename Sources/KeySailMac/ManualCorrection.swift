@@ -65,14 +65,12 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var frequencyModelAvailable = false
     @Published public private(set) var userDictionaryEntries: [UserDictionaryEntry] = []
 
-    private var hotKeys: HotKeys?
-    private let shortcutStore = ShortcutStore()
-    private var recordingShortcut = false
+    private let registration: InputRegistration
+    private var recordingShortcut: Bool { registration.recording }
     private let undoManager = CorrectionUndoManager()
     private let casePlanner = CaseEditPlanner()
     private let translation = TranslationService()
     private let planner = ManualEditPlanner()
-    private var activationToken: NSObjectProtocol?
     private let state: FeatureState
     private let substitutionStore = TextSubstitutionStore()
     private var boundaryEnabled: Bool { automaticEnabled || spellingEnabled || capitalizationEnabled || substitutionEnabled }
@@ -86,13 +84,15 @@ public final class ManualCorrectionController: ObservableObject {
 
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
          defaults: UserDefaults? = nil, diagnosticDelay: Duration = .seconds(8),
-         onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
+         registration: InputRegistration? = nil, onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
+        self.registration = registration ?? InputRegistration(defaults: defaults ?? .standard)
         self.editor = editor
         diagnostics = DiagnosticsService(delay: diagnosticDelay)
         state = FeatureState(defaults: defaults)
         feedback = FeedbackService(onSuccessfulEdit: onSuccessfulEdit)
         self.model = model
         frequencyModelAvailable = model != nil
+        shortcutBindings = self.registration.bindings
         enabled = !features.isEmpty
         automaticEnabled = features.contains(.layout)
         earlyEnabled = features.contains(.early)
@@ -111,7 +111,6 @@ public final class ManualCorrectionController: ObservableObject {
         refreshVocabulary()
         refreshSubstitutions()
         refreshAppPolicy()
-        shortcutBindings = shortcutStore.bindings
         if let deadline = state.savedDeadline() {
             pausedUntil = deadline
             schedulePauseExpiry()
@@ -337,7 +336,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     private func activate(_ desired: Set<AppFeature>) {
-        if desired.contains(.manualLayout), !enabled { setEnabled(true) }
+        if desired.contains(.manualLayout), !enabled { startRegistration() }
         guard enabled else { return }
         if desired.contains(.layout), !automaticEnabled { setAutomaticEnabled(true) }
         if desired.contains(.early), !earlyEnabled { setEarlyEnabled(true) }
@@ -367,78 +366,48 @@ public final class ManualCorrectionController: ObservableObject {
         shortcutBindings[action]?.display ?? "Не задано"
     }
 
-    private func activeShortcuts(_ bindings: [ShortcutAction: ShortcutChord]) -> [ShortcutAction: ShortcutChord] {
-        bindings.filter { action, _ in
-            switch action {
-            case .convert, .undo: true
-            case .translate: translationEnabled
-            case .changeCase: caseEnabled
-            default: true
-            }
-        }
-    }
-
     public func setShortcut(_ action: ShortcutAction, chord: ShortcutChord?) -> String? {
         guard !isPaused else { return "Возобнови функции перед изменением горячих клавиш." }
-        var next = shortcutBindings
-        next[action] = chord
-        guard ShortcutChord.validConfiguration(next) else {
-            if let chord, let occupied = shortcutBindings.first(where: { $0.key != action && $0.value == chord }) {
-                return "Сочетание уже назначено: \(occupied.key.title)."
-            }
-            return "Нужно уникальное сочетание минимум с двумя модификаторами."
-        }
-        if let chord, shortcutBindings[action] != chord,
-           (!enabled || activeShortcuts(next)[action] == nil),
-           !HotKeys.canRegister(chord, action: action) { return "Сочетание занято системой или другим приложением." }
-        return installShortcuts(next)
+        return installed(registration.setShortcut(action, chord: chord, features: runtimeSelection))
     }
 
     public func resetShortcuts() -> String? {
         guard !isPaused else { return "Возобнови функции перед изменением горячих клавиш." }
-        return installShortcuts(ShortcutChord.defaults)
+        return installed(registration.installShortcuts(ShortcutChord.defaults, features: runtimeSelection))
     }
 
-    private func installShortcuts(_ next: [ShortcutAction: ShortcutChord]) -> String? {
-        guard !recordingShortcut, ShortcutChord.validConfiguration(next) else { return "Заверши запись сочетания." }
-        do {
-            try hotKeys?.replace(activeShortcuts(next))
-        } catch HotKeys.Failure.restoration {
-            disable()
-            return "Не удалось восстановить клавиши. Режимы приостановлены; включи их заново."
-        } catch { return "Сочетание занято системой или другим приложением. Прежние клавиши сохранены." }
-        guard shortcutStore.save(next) else {
-            try? hotKeys?.replace(activeShortcuts(shortcutBindings))
-            return "Не удалось сохранить сочетания."
-        }
-        shortcutBindings = shortcutStore.bindings
-        if enabled { message = "\(shortcutText(.convert)) — исправить, \(shortcutText(.undo)) — отменить." }
+    private func installed(_ error: String?) -> String? {
+        if enabled && !registration.active { disable() }
+        guard error == nil else { return error }
+        shortcutBindings = registration.bindings
+        if enabled { message = shortcutMessage }
         return nil
     }
 
-    /// Local settings-only recording: release our own chords so they cannot
-    /// consume the pressed key. No global capture; auto work pauses meanwhile.
+    private var shortcutMessage: String {
+        "\(shortcutText(.convert)) — исправить, \(shortcutText(.undo)) — отменить."
+    }
+
     public func beginShortcutRecording() -> Bool {
-        guard !isPaused, !recordingShortcut else { return false }
+        guard !isPaused, registration.beginRecording() else { return false }
         diagnostics.cancel()
         coordinator.clearBoundary()
         coordinator.cancelEarly()
         cancelTranslation()
-        do { try hotKeys?.replace([:]) } catch { return false }
-        recordingShortcut = true
         return true
     }
 
+    public func beginShortcutRecording(capture: @escaping (ShortcutCapture) -> Void) -> Bool {
+        guard beginShortcutRecording() else { return false }
+        if registration.captureLocal(capture) { return true }
+        _ = endShortcutRecording()
+        return false
+    }
+
     public func endShortcutRecording() -> Bool {
-        guard recordingShortcut else { return true }
-        recordingShortcut = false
-        do {
-            try hotKeys?.replace(activeShortcuts(shortcutBindings))
-            return true
-        } catch {
-            disable()
-            return false
-        }
+        if registration.endRecording(features: runtimeSelection) { return true }
+        disable()
+        return false
     }
 
     public func setEnabled(_ value: Bool) {
@@ -448,54 +417,53 @@ public final class ManualCorrectionController: ObservableObject {
             state.record(.manualLayout, enabled: false)
             return
         }
-        guard !enabled else { return }
-        refreshPermission()
-        // The permission refresh can restore the desired modes, including
-        // their hotkey registration. Do not register a second time.
-        guard !enabled else { return }
-        guard trusted else { message = "Сначала предоставь универсальный доступ."; return }
+        guard !enabled, !recordingShortcut else { return }
+        guard editor.trusted else { refreshPermission(); message = "Сначала предоставь универсальный доступ."; return }
+        trusted = true
+        startRegistration()
+        if enabled { restorePreferredFeatures() }
+    }
+
+    private func startRegistration() {
         do {
-            hotKeys = try HotKeys(bindings: activeShortcuts(shortcutBindings)) { [weak self] action in
-                guard self?.isPaused == false else { return }
-                switch action {
-                case .convert: self?.convert()
-                case .undo: self?.undo()
-                case .translate: self?.translateSelection()
-                case .changeCase: self?.changeSelectedCase()
-                case .toggleLayout: if let self { self.setAutomaticEnabled(!self.automaticEnabled) }
-                case .toggleEarly: if let self { self.setEarlyEnabled(!self.earlyEnabled) }
-                case .toggleSpelling: if let self { self.setSpellingEnabled(!self.spellingEnabled) }
-                case .toggleCapitalization: if let self { self.setCapitalizationEnabled(!self.capitalizationEnabled) }
-                case .toggleSubstitution: if let self { self.setSubstitutionEnabled(!self.substitutionEnabled) }
-                }
-            }
-            activationToken = NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.didActivateApplicationNotification,
-                object: nil, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    self?.resetInputContext()
-                    if let self, self.enabled, self.boundaryEnabled, self.editor.front?.pid != ProcessInfo.processInfo.processIdentifier {
-                        self.configureInputTap()
-                        if !self.input.connected { self.restartBoundaryMonitorIfNeeded() }
-                    }
-                    self?.cancelTranslation()
-                    if NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier { _ = self?.endShortcutRecording() }
-                }
-            }
+            try registration.start(features: runtimeSelection, handle: { [weak self] in self?.handleShortcut($0) },
+                                   activated: { [weak self] in self?.foregroundChanged() })
             enabled = true
             state.record(.manualLayout, enabled: true)
-            message = "\(shortcutText(.convert)) — исправить, \(shortcutText(.undo)) — отменить."
+            message = shortcutMessage
         } catch {
-            hotKeys = nil
             message = "Горячие клавиши заняты или недоступны."
         }
+    }
+
+    private func handleShortcut(_ action: ShortcutAction) {
+        guard !isPaused, enabled, editor.trusted else { return }
+        switch action {
+        case .convert: convert()
+        case .undo: undo()
+        case .translate: translateSelection()
+        case .changeCase: changeSelectedCase()
+        case .toggleLayout: setAutomaticEnabled(!automaticEnabled)
+        case .toggleEarly: setEarlyEnabled(!earlyEnabled)
+        case .toggleSpelling: setSpellingEnabled(!spellingEnabled)
+        case .toggleCapitalization: setCapitalizationEnabled(!capitalizationEnabled)
+        case .toggleSubstitution: setSubstitutionEnabled(!substitutionEnabled)
+        }
+    }
+
+    private func foregroundChanged() {
+        resetInputContext()
+        cancelTranslation()
+        guard editor.front?.pid != ProcessInfo.processInfo.processIdentifier else { return }
+        guard endShortcutRecording(), enabled, boundaryEnabled else { return }
+        configureInputTap()
+        if !input.connected { restartBoundaryMonitorIfNeeded() }
     }
 
     public func setCaseEnabled(_ value: Bool) {
         guard !isPaused || state.suspending else { return }
         if !value {
-            try? hotKeys?.set(.changeCase, chord: nil)
+            if registration.active { try? registration.set(.changeCase, enabled: false) }
             caseEnabled = false
             state.record(.caseChange, enabled: false)
             caseMessage = ""
@@ -503,9 +471,9 @@ public final class ManualCorrectionController: ObservableObject {
         }
         guard !caseEnabled else { return }
         if !enabled { setEnabled(true) }
-        guard enabled, !caseEnabled, let hotKeys else { return }
+        guard enabled, !caseEnabled, registration.active else { return }
         do {
-            try hotKeys.set(.changeCase, chord: shortcutBindings[.changeCase])
+            try registration.set(.changeCase, enabled: true)
             caseEnabled = true
             state.record(.caseChange, enabled: true)
             caseMessage = ""
@@ -542,16 +510,16 @@ public final class ManualCorrectionController: ObservableObject {
         guard !isPaused || state.suspending else { return }
         if !value {
             cancelTranslation()
-            try? hotKeys?.set(.translate, chord: nil)
+            if registration.active { try? registration.set(.translate, enabled: false) }
             translationEnabled = false
             state.record(.translation, enabled: false)
             return
         }
         guard translationSupportedOS, !translationEnabled else { return }
         if !enabled { setEnabled(true) }
-        guard enabled, !translationEnabled, let hotKeys else { return }
+        guard enabled, !translationEnabled, registration.active else { return }
         do {
-            try hotKeys.set(.translate, chord: shortcutBindings[.translate])
+            try registration.set(.translate, enabled: true)
             translationEnabled = true
             state.record(.translation, enabled: true)
         } catch { translationMessage = "Сочетание \(shortcutText(.translate)) занято." }
@@ -864,7 +832,7 @@ public final class ManualCorrectionController: ObservableObject {
         let wasSuspending = state.suspending
         state.suspending = true
         defer { state.suspending = wasSuspending }
-        recordingShortcut = false
+        registration.stop()
         setCaseEnabled(false)
         setTranslationEnabled(false)
         substitutionEnabled = false
@@ -874,10 +842,6 @@ public final class ManualCorrectionController: ObservableObject {
         spellingEnabled = false
         spellingMessage = ""
         stopAutomatic()
-        hotKeys?.clean()
-        hotKeys = nil
-        if let activationToken { NSWorkspace.shared.notificationCenter.removeObserver(activationToken) }
-        activationToken = nil
         undoManager.clear()
         enabled = false
         message = "Ручной режим выключен."
