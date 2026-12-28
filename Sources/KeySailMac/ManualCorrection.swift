@@ -85,8 +85,10 @@ public final class ManualCorrectionController: ObservableObject {
     private lazy var executor = EditExecutor(session: session)
 
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
-         defaults: UserDefaults? = nil, onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
+         defaults: UserDefaults? = nil, diagnosticDelay: Duration = .seconds(8),
+         onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
+        diagnostics = DiagnosticsService(delay: diagnosticDelay)
         state = FeatureState(defaults: defaults)
         feedback = FeedbackService(onSuccessfulEdit: onSuccessfulEdit)
         self.model = model
@@ -276,7 +278,6 @@ public final class ManualCorrectionController: ObservableObject {
         // user's feature selection. Release the chords and stop both global
         // observers so no key is consumed, read or changed during the pause.
         disable()
-        browserTestTask?.cancel(); browserTestTask = nil
         feedback.stop()
         monitorStatus = "Все функции приостановлены"
         automaticStatus = "Ожидание окончания паузы"
@@ -320,6 +321,7 @@ public final class ManualCorrectionController: ObservableObject {
         // A transient permission/AX failure must not change user preferences.
         // Every operation checks live trust and secure-input before reading or writing.
         if !trusted {
+            diagnostics.cancel()
             resetInputContext()
             cancelTranslation()
             input.stopTap()
@@ -418,6 +420,7 @@ public final class ManualCorrectionController: ObservableObject {
     /// consume the pressed key. No global capture; auto work pauses meanwhile.
     public func beginShortcutRecording() -> Bool {
         guard !isPaused, !recordingShortcut else { return false }
+        diagnostics.cancel()
         coordinator.clearBoundary()
         coordinator.cancelEarly()
         cancelTranslation()
@@ -854,6 +857,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func disable() {
+        diagnostics.cancel()
         feedback.reset()
         // Runtime cleanup (quit / hotkey failure) is not a user's choice.
         // setEnabled(false) persists an explicit master toggle separately.
@@ -977,53 +981,12 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     @Published public private(set) var browserTestStatus = "Тест поля: откройте нужное поле ввода в течение 8 секунд."
-    private var browserTestTask: Task<Void, Never>?
+    private let diagnostics: DiagnosticsService
 
-    /// Explicit one-shot diagnostic on the synthetic test word only.
-    /// No history, page content, clipboard, or hidden input capture.
     public func testBrowserSearch() {
-        guard !isPaused else { return }
-        browserTestTask?.cancel()
-        browserTestStatus = "Через 8 секунд проверю возможности активного поля."
-        browserTestTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
-            guard !Task.isCancelled, let self else { return }
-            self.runBrowserSearchTest()
+        guard !isPaused, !recordingShortcut else { return }
+        diagnostics.schedule(executor: executor, coordinator: coordinator) { [weak self] in
+            self?.browserTestStatus = $0
         }
     }
-
-    private func runBrowserSearchTest() {
-        guard AXIsProcessTrusted() else { browserTestStatus = "Тест: AX недоступен."; return }
-        guard !IsSecureEventInputEnabled() else { browserTestStatus = "Тест: Secure Input активен."; return }
-        let systemReport = (editor as? MacEditorEnvironment)?.systemFocusReport() ?? ""
-        guard let app = editor.front, app.pid != ProcessInfo.processInfo.processIdentifier,
-              session.appPolicy.permitsAny(in: app.bundle) else { browserTestStatus = "Тест фокуса:\n" + systemReport; return }
-        let bundle = app.bundle
-        let browserIsFront = EditorAccess.nativeBrowser(bundle)
-        guard let field = editor.focused(app.pid, timeout: 0.15) else {
-            browserTestStatus = "Тест: поле не найдено (\(bundle)).\n" + systemReport; return
-        }
-        let position = session.range(on: field)
-        let count = session.characterCount(on: field)
-        let length = position.map { "\($0.location):\($0.length)" } ?? "?"
-        let report = AccessibleEditor.report(field, bundleID: bundle, compatibility: session.appPolicy.compatibility(in: bundle))
-            + "; caret=\(length), count=\(count.map(String.init) ?? "?")"
-        guard browserIsFront else { browserTestStatus = "Тест (только возможности): " + report + "\n" + systemReport; return }
-        guard let context = session.focusedContext(automatic: true), CFEqual(context.field, field),
-              context.access.browserSearch else { browserTestStatus = "Тест: " + report; return }
-        guard context.selection.length == 0, context.selection.location == 5,
-              session.characterCount(on: field) == 5,
-              let query = session.string(in: field, span: .init(location: 0, length: 5)),
-              query == "туув " || query == "туув\u{00a0}" else {
-            browserTestStatus = "Тест: " + report + "; ожидается ровно «туув » и курсор в конце."; return
-        }
-        guard let edit = coordinator.automaticPlanner.completedWord("туув ", start: 0, cursor: 5, source: .russian,
-            lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions(in: .russian)), edit.replacement == "need" else {
-            browserTestStatus = "Тест: планировщик не предложил need."; return
-        }
-        let outcome = executor.replace(in: context, span: edit.span, expected: edit.original, with: edit.replacement,
-            startingSelection: context.selection, finalSelection: context.selection, tokenEdit: true, limit: 80)
-        browserTestStatus = "Тест: " + report + "; " + (outcome == .applied ? "замена подтверждена." : "замена не подтверждена.")
-    }
-
 }

@@ -649,4 +649,48 @@ struct BoundaryRecoveryTests {
         #expect(session.write(kAXValueAttribute, on: e.field, value: "test" as CFString) != .success)
         #expect(e.reads == 0 && e.revokedAccesses == 0 && e.writes == 0)
     }
+
+    @Test func explicitDiagnosticFollowsFocusAndReplacesOnlyTheTestQuery() async throws {
+        let e = LocalEditor()
+        let c = ManualCorrectionController(editor: e, model: try requireModel(), features: [.layout],
+                                           diagnosticDelay: .milliseconds(5))
+        c.testBrowserSearch()
+        c.testBrowserSearch()
+        e.open("туув ", leaf: true)
+        e.isSearch = true
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(e.writes == 1 && e.view.string == "need ")
+        #expect(c.browserTestStatus.contains("замена подтверждена"))
+        e.open("тест ", leaf: true)
+        c.testBrowserSearch()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(e.writes == 1 && e.view.string == "тест ")
+        #expect(!c.browserTestStatus.contains("тест "))
+    }
+
+    @Test func pendingDiagnosticRespectsSecureInputRevocationAndPause() async throws {
+        let e = LocalEditor()
+        let c = ManualCorrectionController(editor: e, model: nil, features: [.layout],
+                                           diagnosticDelay: .milliseconds(5))
+        e.open("туув ", leaf: true)
+        e.isSearch = true
+        c.testBrowserSearch()
+        e.secure = true
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(c.browserTestStatus.contains("Secure Input"))
+        e.secure = false
+        c.testBrowserSearch()
+        e.trusted = false
+        c.refreshPermission()
+        e.trusted = true
+        c.refreshPermission()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(c.browserTestStatus.contains("отменена"))
+        c.testBrowserSearch()
+        c.pauseFunctions(until: Date().addingTimeInterval(30))
+        c.resumeFunctions()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(c.browserTestStatus.contains("отменена"))
+        #expect(e.reads == 0 && e.writes == 0)
+    }
 }
