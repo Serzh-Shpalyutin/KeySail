@@ -10,7 +10,7 @@ struct SystemEditorTests {
             editable: true, canSelect: select, canReplace: replace, native: native, canSetValue: writable)
     }
     @Test func systemSearchIsScopedAndSecure() throws {
-        for app in ["com.apple.Spotlight", "com.apple.finder"] {
+        for app in ["com.apple.Spotlight", "com.apple.campo", "com.apple.finder"] {
             let route = try #require(access(app, "Поиск"))
             #expect(route.systemSearch && route.queryOnly && route.canWriteQuery && route.remote)
             #expect(route.write(original: "туув", replacement: "need", tokenEdit: false) == nil)
@@ -23,6 +23,9 @@ struct SystemEditorTests {
         #expect(access("com.apple.systemuiserver", "Search") == nil)
         #expect(access("com.apple.spotlight.fake", "Search")?.systemSearch != true)
         #expect(access("com.apple.spotlight", "Action") == nil)
+        #expect(access("com.apple.campo", "Message") == nil)
+        #expect(access("com.apple.campo", "Result", role: "AXButton") == nil)
+        #expect(access("com.apple.campo.fake", "Search")?.systemSearch != true)
     }
     @Test func finderDoesNotRewriteEntireFilename() throws {
         let route = try #require(access("com.apple.finder", "Name"))

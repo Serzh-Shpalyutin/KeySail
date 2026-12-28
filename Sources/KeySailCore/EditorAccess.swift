@@ -14,7 +14,9 @@ public struct EditorAccess: Equatable, Sendable {
     public let systemFilename: Bool
     public var layoutOnly: Bool { queryOnly || systemFilename }
 
-    public static func spotlight(_ bundleID: String) -> Bool { bundleID.lowercased() == "com.apple.spotlight" }
+    public static func spotlight(_ bundleID: String) -> Bool {
+        ["com.apple.spotlight", "com.apple.campo"].contains(bundleID.lowercased())
+    }
     public static func finder(_ bundleID: String) -> Bool { bundleID.lowercased() == "com.apple.finder" }
     private let direct: Bool
     /// These editors may report an AX selection after the renderer has

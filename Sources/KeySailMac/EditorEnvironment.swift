@@ -43,11 +43,15 @@ struct MacEditorEnvironment: EditorEnvironment {
         // underneath it. Prefer the actual system AX focus only for this
         // exact Apple process; never route an edit into the underlying app.
         guard trusted, !secure else { return nil }
-        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Spotlight").isEmpty {
-            if let app = systemFocusedElement(kAXFocusedApplicationAttribute),
-               let owner = owner(of: app), EditorAccess.spotlight(owner.bundle) { return owner }
-            if let field = systemFocusedField(), let owner = owner(of: field),
-               EditorAccess.spotlight(owner.bundle) { return owner }
+        // macOS 27 hosts Spotlight in Campo (confirmed through live AX
+        // focus), while older versions use the standalone Spotlight app.
+        if ["com.apple.Spotlight", "com.apple.campo"].contains(where: {
+            !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty
+        }) {
+            if let app = systemFocusedElement(kAXFocusedApplicationAttribute), let actual = owner(of: app) {
+                if EditorAccess.spotlight(actual.bundle) { return actual }
+            } else if let field = systemFocusedField(), let actual = owner(of: field),
+                      EditorAccess.spotlight(actual.bundle) { return actual }
         }
         guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier else { return nil }
         return (app.processIdentifier, bundle.lowercased())
@@ -67,7 +71,7 @@ struct MacEditorEnvironment: EditorEnvironment {
     private func systemFocusedElement(_ attributeName: String) -> AXUIElement? {
         guard trusted, !secure else { return nil }
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.015)
+        AXUIElementSetMessagingTimeout(system, 0.04)
         guard let raw = attribute(attributeName, on: system),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
         return (raw as! AXUIElement)

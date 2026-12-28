@@ -53,6 +53,7 @@ enum AccessibleEditor {
     /// they do not implement. Ask for the advertised subset of our fixed,
     /// metadata-only allowlist; never request AXValue/AXSelectedText.
     static func readAdvertisedMetadata(_ supported: Set<String>,
+        expectedRole: String = kAXTextAreaRole, allowMissingLabels: Bool = true,
         read: (String) -> (AXError, Any?)) -> (values: [String: Any]?, reason: String) {
         guard supported.contains(kAXRoleAttribute) else { return (nil, "role-not-advertised") }
         var values: [String: Any] = [:]
@@ -63,7 +64,7 @@ enum AccessibleEditor {
                 if let value { values[name] = value }
             case .attributeUnsupported, .noValue, .notImplemented:
                 continue
-            case .failure where [kAXIdentifierAttribute, kAXPlaceholderValueAttribute,
+            case .failure where allowMissingLabels && [kAXIdentifierAttribute, kAXPlaceholderValueAttribute,
                                  kAXTitleAttribute, kAXDescriptionAttribute,
                                  kAXRoleDescriptionAttribute, kAXHelpAttribute].contains(name):
                 // Telegram's confirmed native AXTextArea advertises optional
@@ -79,17 +80,17 @@ enum AccessibleEditor {
                 return (nil, "advertised-\(name)-\(error.rawValue)")
             }
         }
-        guard values[kAXRoleAttribute] as? String == kAXTextAreaRole else { return (nil, "not-native-textarea") }
+        guard values[kAXRoleAttribute] as? String == expectedRole else { return (nil, "unexpected-native-role") }
         return (values, "advertised")
     }
 
-    private static func telegramMetadata(_ field: AXUIElement) -> (values: [String: Any]?, reason: String) {
+    private static func nativeAdvertisedMetadata(_ field: AXUIElement, role: String = kAXTextAreaRole, allowMissingLabels: Bool = true) -> (values: [String: Any]?, reason: String) {
         var raw: CFArray?
         let outcome = AXUIElementCopyAttributeNames(field, &raw)
         guard outcome == .success, let names = raw as? [String] else {
             return (nil, "attribute-names-\(outcome.rawValue)")
         }
-        return readAdvertisedMetadata(Set(names)) { name in
+        return readAdvertisedMetadata(Set(names), expectedRole: role, allowMissingLabels: allowMissingLabels) { name in
             var value: CFTypeRef?
             let error = AXUIElementCopyAttributeValue(field, name as CFString, &value)
             return (error, value)
@@ -191,7 +192,11 @@ enum AccessibleEditor {
         let telegram = bundleID.lowercased() == "ru.keepcoder.telegram" &&
             attributes(of: field, names: [kAXRoleAttribute])?[kAXRoleAttribute] as? String == kAXTextAreaRole &&
             container(field) == .native
-        let metadata = telegram ? telegramMetadata(field) :
+        let systemField = (EditorAccess.spotlight(bundleID) || EditorAccess.finder(bundleID)) &&
+            attributes(of: field, names: [kAXRoleAttribute])?[kAXRoleAttribute] as? String == kAXTextFieldRole &&
+            [Container.native, .toolbar].contains(container(field, spotlight: EditorAccess.spotlight(bundleID)))
+        let metadata = telegram ? nativeAdvertisedMetadata(field) : systemField ?
+            nativeAdvertisedMetadata(field, role: kAXTextFieldRole, allowMissingLabels: false) :
             (values: attributes(of: field, names: attributes), reason: "metadata-unavailable")
         guard let values = metadata.values else { return (nil, metadata.reason) }
         guard let role = values[kAXRoleAttribute] as? String,

@@ -1343,7 +1343,17 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func characterCount(on field: AXUIElement) -> Int? {
         guard !editor.secure else { return nil }
-        return (copy(kAXNumberOfCharactersAttribute, from: field) as? NSNumber)?.intValue
+        if let n = (copy(kAXNumberOfCharactersAttribute, from: field) as? NSNumber)?.intValue { return n }
+        // A confirmed native system query/name may expose its value but not
+        // AXNumberOfCharacters. Never request it from an unverified control.
+        guard let app = editor.front, EditorAccess.spotlight(app.bundle) || EditorAccess.finder(app.bundle),
+              let current = editor.focused(app.pid, timeout: 0.04), CFEqual(current, field),
+              let access = editor.access(field, bundleID: app.bundle, automatic: true,
+                  compatibility: appPolicy.compatibility(in: app.bundle)),
+              access.systemSearch || access.systemFilename,
+              let value = copy(kAXValueAttribute, from: field) as? String, !editor.secure,
+              value.utf16.count <= ManualEditPlanner.lookBehind else { return nil }
+        return value.utf16.count
     }
 
     private func replace(in context: Context, span: TextSpan, expected: String, with text: String,
@@ -1635,6 +1645,14 @@ public final class ManualCorrectionController: ObservableObject {
         return editor.write(kAXSelectedTextRangeAttribute, on: element, value: value) == .success
     }
 
+    private func systemQueryAllowsRange(_ query: String, span: TextSpan, field: AXUIElement) -> Bool {
+        guard let selection = range(on: field), selection.location <= query.utf16.count,
+              selection.length == query.utf16.count - selection.location,
+              span.location >= 0, span.length <= selection.location - span.location else { return false }
+        // Exclude the selected suggestion; it may be a path or a filename.
+        return SearchTransaction.accepts((query as NSString).substring(to: selection.location))
+    }
+
     private func string(in element: AXUIElement, span: TextSpan, limit: Int = ManualEditPlanner.maxSelection) -> String? {
         guard !editor.secure, let value = axRange(span) else { return nil }
         var unsupported = false
@@ -1666,7 +1684,7 @@ public final class ManualCorrectionController: ObservableObject {
               span.location <= count - span.length,
               let query = copy(kAXValueAttribute, from: element) as? String,
               query.utf16.count == count,
-              access.browserSearch ? SearchTransaction.accepts(query) : query.unicodeScalars.allSatisfy({
+              access.systemSearch ? systemQueryAllowsRange(query, span: span, field: element) : access.browserSearch ? SearchTransaction.accepts(query) : query.unicodeScalars.allSatisfy({
                   (65...90).contains($0.value) || (97...122).contains($0.value) ||
                   (1040...1103).contains($0.value) || $0 == "ё" || $0 == "Ё" ||
                   " \u{00a0}.,!?;:'-".unicodeScalars.contains($0)
