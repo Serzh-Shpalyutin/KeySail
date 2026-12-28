@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import KeySailMac
 
@@ -21,6 +22,30 @@ struct CodexFocusRecoveryTests {
         #expect(choose(nil, window, stale) == nil)
         #expect(choose(correct, window, correct, active: false) == nil)
         #expect(choose(nil, nil, correct) == nil)
+    }
+
+    @Test func onlyTheHostNestedRendererDirectChildCanBeAccepted() {
+        let host = URL(fileURLWithPath: "/Applications/ChatGPT.app")
+        let renderer = host.appending(path: "Contents/Frameworks/Codex Framework.framework/Versions/159/Helpers/Codex (Renderer).app")
+        let otherHost = URL(fileURLWithPath: "/Applications/ChatGPT.app.copy/Contents/Frameworks/Helpers/Codex (Renderer).app")
+        let id = "com.openai.codex.helper.renderer"
+        #expect(CodexFocusRecovery.rendererBelongsToHost(host: host, renderer: renderer, bundleID: id, parent: 42, expectedParent: 42))
+        #expect(!CodexFocusRecovery.rendererBelongsToHost(host: host, renderer: otherHost, bundleID: id, parent: 42, expectedParent: 42))
+        #expect(!CodexFocusRecovery.rendererBelongsToHost(host: host, renderer: renderer, bundleID: id, parent: 7, expectedParent: 42))
+        #expect(!CodexFocusRecovery.rendererBelongsToHost(host: host, renderer: renderer, bundleID: "com.openai.codex.helper", parent: 42, expectedParent: 42))
+    }
+
+    @Test func activationOnlyUsesSupportedHintsWhileTheTargetIsActive() {
+        var writes: [String] = []
+        let result = CodexFocusRecovery.requestAccessibility(active: { true }, canSet: { $0 == "AXEnhancedUserInterface" }, enabled: { _ in false }, enable: { writes.append($0); return true })
+        #expect(writes == ["AXEnhancedUserInterface"] && result.contains("AXManualAccessibility unsupported"))
+        writes.removeAll()
+        _ = CodexFocusRecovery.requestAccessibility(active: { false }, canSet: { _ in true }, enabled: { _ in false }, enable: { writes.append($0); return true })
+        #expect(writes.isEmpty)
+        _ = CodexFocusRecovery.requestAccessibility(active: { true }, canSet: { _ in false }, enabled: { _ in false }, enable: { writes.append($0); return true })
+        #expect(writes.isEmpty)
+        _ = CodexFocusRecovery.requestAccessibility(active: { true }, canSet: { _ in true }, enabled: { _ in true }, enable: { writes.append($0); return true })
+        #expect(writes.isEmpty)
     }
 
     @Test func activationIsNeverRepeatedOnEveryKey() {

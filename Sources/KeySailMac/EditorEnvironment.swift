@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Darwin
 import KeySailCore
 
 /// OS boundary. Controller tests supply private controls with no TCC requests,
@@ -69,6 +70,31 @@ struct MacEditorEnvironment: EditorEnvironment {
               let bundle = app.bundleIdentifier else { return nil }
         return (owner, bundle.lowercased())
     }
+    private func rawOwner(of element: AXUIElement) -> pid_t? {
+        var pid: pid_t = 0
+        return AXUIElementGetPid(element, &pid) == .success && pid > 0 ? pid : nil
+    }
+
+    private func ownsCodexField(_ field: AXUIElement, host pid: pid_t) -> Bool {
+        guard let actual = rawOwner(of: field) else { return false }
+        if actual == pid { return true }
+        guard let host = NSRunningApplication(processIdentifier: pid),
+              host.bundleIdentifier?.lowercased() == "com.openai.codex", let hostURL = host.bundleURL else { return false }
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(actual, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_ppid == UInt32(pid) else { return false }
+        let capacity = Int(MAXPATHLEN) * 4
+        var path = [CChar](repeating: 0, count: capacity)
+        guard proc_pidpath(actual, &path, UInt32(capacity)) > 0 else { return false }
+        let executable = URL(fileURLWithPath: String(decoding: path.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self))
+        let renderer = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        guard CodexFocusRecovery.rendererBelongsToHost(host: hostURL, renderer: renderer,
+                bundleID: Bundle(url: renderer)?.bundleIdentifier, parent: Int32(info.pbi_ppid), expectedParent: pid),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+        return true
+    }
+
     private func systemFocusedField() -> AXUIElement? { systemFocusedElement(kAXFocusedUIElementAttribute) }
     private func systemFocusedElement(_ attributeName: String) -> AXUIElement? {
         guard trusted, !secure else { return nil }
@@ -117,7 +143,11 @@ struct MacEditorEnvironment: EditorEnvironment {
         if workspace.lowercased() == "com.openai.codex", let app = NSWorkspace.shared.frontmostApplication {
             let target = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(target, 0.1)
+            report.append("Codex app field: " + probe(target, kAXFocusedUIElementAttribute))
             report.append("Codex AX window: " + probe(target, kAXFocusedWindowAttribute))
+            if let field = elementAttribute(kAXFocusedUIElementAttribute, on: target) {
+                report.append("Codex field owner verified: " + String(ownsCodexField(field, host: app.processIdentifier)))
+            }
             report.append("Codex AX activation: " + Self.codexActivationStatus)
         }
         return report.joined(separator: "\n")
@@ -137,14 +167,20 @@ struct MacEditorEnvironment: EditorEnvironment {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
-        if let field = elementAttribute(kAXFocusedUIElementAttribute, on: app), owner(of: field)?.pid == pid {
-            AXUIElementSetMessagingTimeout(field, 0.075)
-            return field
+        let codex = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() == "com.openai.codex"
+        if let field = elementAttribute(kAXFocusedUIElementAttribute, on: app) {
+            let sameOwner = codex ? ownsCodexField(field, host: pid) : owner(of: field)?.pid == pid
+            // A helper field must also affirm focus; ordinary host fields
+            // retain the established route and later admission checks.
+            if sameOwner, !codex || rawOwner(of: field) == pid || attribute(kAXFocusedAttribute, on: field) as? Bool == true {
+                AXUIElementSetMessagingTimeout(field, 0.075)
+                return field
+            }
         }
         // Codex may transiently omit its application-level focused element.
         // An explicitly reported field in its active window is safe to try;
         // the standard field admission / protected-input checks still apply.
-        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() == "com.openai.codex" else { return nil }
+        guard codex, timeout >= 0.04 else { return nil }
         func active() -> Bool {
             trusted && !secure && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
@@ -154,7 +190,7 @@ struct MacEditorEnvironment: EditorEnvironment {
                 AXUIElementSetMessagingTimeout(window, timeout)
                 guard attribute(kAXRoleAttribute, on: window) as? String == kAXWindowRole else { return nil }
                 return elementAttribute(kAXFocusedUIElementAttribute, on: window)
-            }, owns: { owner(of: $0)?.pid == pid }, isFocused: { field in
+            }, owns: { ownsCodexField($0, host: pid) }, isFocused: { field in
                 AXUIElementSetMessagingTimeout(field, timeout)
                 return attribute(kAXFocusedAttribute, on: field) as? Bool == true
             })
@@ -168,19 +204,12 @@ struct MacEditorEnvironment: EditorEnvironment {
         // A missing field is still a rejected edit; a later physical key may
         // use the ordinary verified route once the renderer exposes focus.
         if timeout >= 0.04, active(), Self.codexActivation.take(pid) {
-            let name = "AXManualAccessibility"
-            var settable = DarwinBoolean(false)
-            let check = AXUIElementIsAttributeSettable(app, name as CFString, &settable)
-            if check == .success && settable.boolValue, active() {
-                if attribute(name, on: app) as? Bool == true {
-                    Self.codexActivationStatus = "уже активна"
-                } else if active() {
-                    let result = AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue)
-                    Self.codexActivationStatus = "запрос: \(result.rawValue)"
-                }
-            } else {
-                Self.codexActivationStatus = "не поддерживается: \(check.rawValue)"
-            }
+            Self.codexActivationStatus = CodexFocusRecovery.requestAccessibility(active: active, canSet: { name in
+                var settable = DarwinBoolean(false)
+                return AXUIElementIsAttributeSettable(app, name as CFString, &settable) == .success && settable.boolValue
+            }, enabled: { name in attribute(name, on: app) as? Bool == true }, enable: { name in
+                AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
+            })
         }
         return nil
     }
