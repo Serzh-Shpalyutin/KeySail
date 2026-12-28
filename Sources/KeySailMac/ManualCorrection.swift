@@ -1261,19 +1261,20 @@ public final class ManualCorrectionController: ObservableObject {
     private func runBrowserSearchTest() {
         guard AXIsProcessTrusted() else { browserTestStatus = "Тест: AX недоступен."; return }
         guard !IsSecureEventInputEnabled() else { browserTestStatus = "Тест: Secure Input активен."; return }
+        let systemReport = (editor as? MacEditorEnvironment)?.systemFocusReport() ?? ""
         guard let app = editor.front, app.pid != ProcessInfo.processInfo.processIdentifier,
-              appPolicy.permitsAny(in: app.bundle) else { browserTestStatus = "Тест: переключитесь в нужное приложение."; return }
+              appPolicy.permitsAny(in: app.bundle) else { browserTestStatus = "Тест фокуса:\n" + systemReport; return }
         let bundle = app.bundle
         let browserIsFront = EditorAccess.nativeBrowser(bundle)
         guard let field = editor.focused(app.pid, timeout: 0.15) else {
-            browserTestStatus = "Тест: поле не найдено (\(bundle))."; return
+            browserTestStatus = "Тест: поле не найдено (\(bundle)).\n" + systemReport; return
         }
         let position = range(on: field)
         let count = characterCount(on: field)
         let length = position.map { "\($0.location):\($0.length)" } ?? "?"
         let report = AccessibleEditor.report(field, bundleID: bundle, compatibility: appPolicy.compatibility(in: bundle))
             + "; caret=\(length), count=\(count.map(String.init) ?? "?")"
-        guard browserIsFront else { browserTestStatus = "Тест (только возможности): " + report; return }
+        guard browserIsFront else { browserTestStatus = "Тест (только возможности): " + report + "\n" + systemReport; return }
         guard let context = focusedContext(automatic: true), CFEqual(context.field, field),
               context.access.browserSearch else { browserTestStatus = "Тест: " + report; return }
         guard context.selection.length == 0, context.selection.location == 5,

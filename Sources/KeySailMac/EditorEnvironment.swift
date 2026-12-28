@@ -70,7 +70,44 @@ struct MacEditorEnvironment: EditorEnvironment {
         AXUIElementSetMessagingTimeout(system, 0.015)
         guard let raw = attribute(attributeName, on: system),
               CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
-        return raw as! AXUIElement
+        return (raw as! AXUIElement)
+    }
+    /// One explicitly requested diagnostic. No values, labels, window
+    /// titles, text, or identifiers of individual controls are collected.
+    func systemFocusReport() -> String {
+        guard trusted, !secure else { return "AX недоступен или защищённый ввод" }
+        func probe(_ element: AXUIElement, _ key: String) -> String {
+            var raw: CFTypeRef?
+            let error = AXUIElementCopyAttributeValue(element, key as CFString, &raw)
+            guard error == .success, let raw, CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+                return "ошибка \(error.rawValue)"
+            }
+            let child = raw as! AXUIElement
+            AXUIElementSetMessagingTimeout(child, 0.1)
+            let bundle = owner(of: child)?.bundle ?? "неизвестный владелец"
+            let role = attribute(kAXRoleAttribute, on: child) as? String ?? "?"
+            let focused = attribute(kAXFocusedAttribute, on: child) as? Bool
+            var range = DarwinBoolean(false)
+            let rangeError = AXUIElementIsAttributeSettable(child, kAXSelectedTextRangeAttribute as CFString, &range)
+            var value = DarwinBoolean(false)
+            let valueError = AXUIElementIsAttributeSettable(child, kAXValueAttribute as CFString, &value)
+            var replacement = DarwinBoolean(false)
+            let replaceError = AXUIElementIsAttributeSettable(child, kAXSelectedTextAttribute as CFString, &replacement)
+            return "\(bundle)/\(role), focus=\(focused.map(String.init) ?? "?"), range=\(rangeError == .success && range.boolValue), value=\(valueError == .success && value.boolValue), replace=\(replaceError == .success && replacement.boolValue)"
+        }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.2)
+        let workspace = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+        let active = probe(system, kAXFocusedApplicationAttribute)
+        let focused = probe(system, kAXFocusedUIElementAttribute)
+        let candidates = ["com.apple.Spotlight", "com.apple.campo", "com.apple.finder", "com.apple.controlcenter", "com.apple.systemuiserver"]
+        let details = candidates.compactMap { id -> String? in
+            guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: id).first else { return nil }
+            let app = AXUIElementCreateApplication(running.processIdentifier)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            return "\(id): " + probe(app, kAXFocusedUIElementAttribute)
+        }
+        return (["Workspace: " + workspace, "AX app: " + active, "AX field: " + focused] + details).joined(separator: "\n")
     }
     func focused(_ pid: pid_t, timeout: Float) -> AXUIElement? {
         if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
