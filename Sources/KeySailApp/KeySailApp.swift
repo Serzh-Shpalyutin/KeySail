@@ -31,7 +31,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KeySail")
             button.image?.isTemplate = true
-            button.toolTip = "KeySail · ЛКМ — настройки, ПКМ — быстрые действия"
+            button.toolTip = "KeySail · ЛКМ / ПКМ — меню"
             button.target = self
             button.action = #selector(statusClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -45,14 +45,18 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
                 MainActor.assumeIsolated { self?.manual.refreshPermission() }
             }
         manual.refreshPermission()
-        showSettings(nil)
+        // Existing installations start silently in the menu bar. A first
+        // launch without Accessibility still needs the permission guidance.
+        if !manual.trusted { showSettings(nil) }
     }
 
     // Returning from System Settings also checks the newly granted access.
     func applicationDidBecomeActive(_ notification: Notification) { manual.refreshPermission() }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        showSettings(nil)
+        manual.refreshPermission()
+        if !manual.trusted { showSettings(nil) }
+        else if let button = statusItem?.button, statusItem?.menu == nil { showQuickMenu(button) }
         return true
     }
 
@@ -68,15 +72,13 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
                               accessibilityDescription: pausedUntil == nil ? "KeySail" : "KeySail на паузе")
         button.image?.isTemplate = true
         button.toolTip = pausedUntil.map { "KeySail · пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
-            ?? "KeySail · ЛКМ — настройки, ПКМ — быстрые действия"
+            ?? "KeySail · ЛКМ / ПКМ — меню"
     }
 
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
-        if NSApp.currentEvent?.type == .rightMouseUp {
-            showQuickMenu(sender)
-        } else {
-            showSettings(nil)
-        }
+        // Both pointer buttons deliberately lead to the same native menu.
+        guard statusItem?.menu == nil else { return }
+        showQuickMenu(sender)
     }
 
     private func showQuickMenu(_ button: NSStatusBarButton) {
@@ -134,7 +136,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         menu.addItem(quit)
 
         // Use the status item's system menu placement and tracking, then
-        // restore its distinct left/right mouse actions after the menu closes.
+        // restore its shared left/right mouse action after the menu closes.
         statusItem?.menu = menu
         button.performClick(nil)
     }
