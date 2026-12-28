@@ -50,7 +50,7 @@ KeySail is currently in beta. The latest candidate is **0.8.53**, with 163 autom
 
 Text replacement depends on the capabilities exposed by each application. Browser search fields, web editors, Telegram, Spotlight and Finder are supported through guarded editor-specific paths; compatibility may vary. Automated tests are not a substitute for real keyboard input testing.
 
-The initial community DMG is planned as an unnotarized preview. When a downloadable release is published, it will appear under GitHub Releases. macOS may block an unnotarized app; keep Gatekeeper and other system protections enabled. See [distribution notes](docs/DISTRIBUTION.md) for signing and packaging details. The source can be built locally today.
+The community DMG for Apple Silicon is distributed as an unnotarized preview via [GitHub Releases](https://github.com/Serzh-Shpalyutin/KeySail/releases). macOS may block an unnotarized app; keep Gatekeeper and other system protections enabled. See [distribution notes](docs/DISTRIBUTION.md) for signing and packaging details. The source can be built locally today.
 
 ## Build from source
 

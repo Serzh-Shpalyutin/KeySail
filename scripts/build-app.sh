@@ -19,6 +19,7 @@ if [[ -n "${KEYSAIL_ISSUES_URL:-}" ]]; then
     [[ "$KEYSAIL_ISSUES_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/new$ ]] || { echo "Specify a GitHub issues/new HTTPS URL" >&2; exit 2; }
     /usr/libexec/PlistBuddy -c "Add KeySailIssuesURL string $KEYSAIL_ISSUES_URL" "$plist"
 fi
+cp LICENSE "$app/Contents/Resources/KeySail-LICENSE.txt"
 cp Data/Sounds/Correction.wav "$app/Contents/Resources/Correction.wav"
 cp Data/Sounds/LICENSE.txt "$app/Contents/Resources/CorrectionSound-LICENSE.txt"
 cp Data/Sounds/NOTICE.md "$app/Contents/Resources/CorrectionSound-NOTICE.md"
