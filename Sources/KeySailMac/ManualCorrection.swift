@@ -58,16 +58,8 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var pausedUntil: Date?
     public var isPaused: Bool { pausedUntil != nil }
     @Published public private(set) var soundEnabled = true
-    public var soundAvailable: Bool { correctionFeedback?.available == true }
-    private let feedbackPreferences = FeedbackPreferences()
-    private var correctionFeedback: CorrectionFeedback?
-    private var successfulFeedback: @MainActor () -> Void = {}
-    private struct FeedbackField: Equatable {
-        let pid: pid_t
-        let field: AXUIElement
-        static func == (lhs: Self, rhs: Self) -> Bool { lhs.pid == rhs.pid && CFEqual(lhs.field, rhs.field) }
-    }
-    private var wordFeedback = WordFeedbackGate<FeedbackField>()
+    public var soundAvailable: Bool { feedback.available }
+    private let feedback: FeedbackService
     @Published public private(set) var learningEnabled = false
     @Published public private(set) var learnedCount = 0
     @Published public private(set) var frequencyModelAvailable = false
@@ -78,9 +70,7 @@ public final class ManualCorrectionController: ObservableObject {
     private var recordingShortcut = false
     private let undoManager = CorrectionUndoManager()
     private let casePlanner = CaseEditPlanner()
-    private let translationPlanner = TranslationEditPlanner()
-    private var translationTask: Task<Void, Never>?
-    private var translationGeneration = UUID()
+    private let translation = TranslationService()
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
     private let state: FeatureState
@@ -98,7 +88,7 @@ public final class ManualCorrectionController: ObservableObject {
          defaults: UserDefaults? = nil, onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
         state = FeatureState(defaults: defaults)
-        successfulFeedback = onSuccessfulEdit
+        feedback = FeedbackService(onSuccessfulEdit: onSuccessfulEdit)
         self.model = model
         frequencyModelAvailable = model != nil
         enabled = !features.isEmpty
@@ -113,10 +103,7 @@ public final class ManualCorrectionController: ObservableObject {
         let url = Bundle.main.url(forResource: "LanguageModel", withExtension: "json")
         let model = url.flatMap { try? FrequencyLanguageModel(contentsOf: $0) }
         self.init(editor: MacEditorEnvironment(), model: model, features: [], defaults: .standard)
-        soundEnabled = feedbackPreferences.enabled
-        let feedback = CorrectionFeedback()
-        correctionFeedback = feedback
-        successfulFeedback = { [weak feedback] in feedback?.play() }
+        soundEnabled = feedback.load()
         learningEnabled = learned.enabled
         learnedCount = learned.count
         refreshVocabulary()
@@ -228,25 +215,10 @@ public final class ManualCorrectionController: ObservableObject {
     public func setSoundEnabled(_ value: Bool) {
         guard !isPaused || state.suspending else { return }
         soundEnabled = value
-        wordFeedback.reset()
-        if state.persistent { feedbackPreferences.enabled = value }
-        if !value { correctionFeedback?.stop() }
+        feedback.setEnabled(value, persist: state.persistent)
     }
 
-    public func previewSound() { if !isPaused { correctionFeedback?.play() } }
-
-    private func claimWordFeedback(pid: pid_t, field: AXUIElement, span: TextSpan) -> Bool {
-        guard soundEnabled, !isPaused else { return false }
-        return wordFeedback.claim(.init(pid: pid, field: field), span: span)
-    }
-
-    private func signalSuccessfulEdit() {
-        // Explicit actions (manual correction, translation, undo) remain
-        // independently audible and break the automatic word group.
-        wordFeedback.reset()
-        guard soundEnabled, !isPaused else { return }
-        successfulFeedback()
-    }
+    public func previewSound() { if !isPaused { feedback.preview() } }
 
     public func setLearningEnabled(_ value: Bool) {
         guard !isPaused || state.suspending else { return }
@@ -305,7 +277,7 @@ public final class ManualCorrectionController: ObservableObject {
         // observers so no key is consumed, read or changed during the pause.
         disable()
         browserTestTask?.cancel(); browserTestTask = nil
-        correctionFeedback?.stop()
+        feedback.stop()
         monitorStatus = "Все функции приостановлены"
         automaticStatus = "Ожидание окончания паузы"
         schedulePauseExpiry()
@@ -584,9 +556,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func cancelTranslation() {
         if translating { translationMessage = translationReady ? "Локальные языки RU/EN готовы." : "Перевод отменён." }
-        translationGeneration = UUID()
-        translationTask?.cancel()
-        translationTask = nil
+        translation.cancel()
         translating = false
     }
 
@@ -602,36 +572,32 @@ public final class ManualCorrectionController: ObservableObject {
         guard let context = session.focusedContext(), context.selection.length > 0,
               context.selection.length <= TranslationEditPlanner.maxSource,
               let original = session.string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource),
-              let source = translationPlanner.sourceLanguage(original) else {
+              let source = translation.planner.sourceLanguage(original) else {
             return reject("Выдели русский или английский текст (до 2 000 символов).")
         }
-        let generation = translationGeneration
         translating = true
         translationMessage = "Перевожу локально…"
-        translationTask = Task { [weak self] in
-            defer {
-                if let self, self.translationGeneration == generation {
-                    self.translating = false
-                    self.translationTask = nil
-                    if self.translationMessage == "Перевожу локально…" { self.translationMessage = "Локальные языки RU/EN готовы." }
+        translation.start(original: original, source: source, context: context, session: session,
+            allowed: { [weak self] in
+                guard let self else { return false }
+                return self.translationEnabled && self.enabled && self.appAllows(.translation)
+            }, perform: { try await LocalTranslation.translate(original, from: source) },
+            completion: { [weak self] result in
+                guard let self else { return }
+                defer { self.translating = false }
+                switch result {
+                case .ready(let edit):
+                    self.apply(edit, in: context, intent: .translation)
+                    self.translationMessage = "Локальные языки RU/EN готовы."
+                case .stale:
+                    if self.translationMessage == "Перевожу локально…" {
+                        self.translationMessage = "Локальные языки RU/EN готовы."
+                    }
+                case .failed:
+                    self.translationMessage = "Перевод недоступен. Проверь загруженные языки."
+                    self.reject(self.translationMessage)
                 }
-            }
-            do {
-                let translated = try await LocalTranslation.translate(original, from: source)
-                guard !Task.isCancelled, let self, self.translationGeneration == generation,
-                      self.translationEnabled, self.enabled, self.appAllows(.translation),
-                      self.session.sameFocus(context, selection: context.selection),
-                      self.session.string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource) == original,
-                      let edit = self.translationPlanner.edit(original: original, translated: translated,
-                                                             span: context.selection, source: source) else { return }
-                self.apply(edit, in: context, intent: .translation)
-                self.translationMessage = "Локальные языки RU/EN готовы."
-            } catch {
-                guard !Task.isCancelled, let self, self.translationGeneration == generation else { return }
-                self.translationMessage = "Перевод недоступен. Проверь загруженные языки."
-                self.reject(self.translationMessage)
-            }
-        }
+            })
     }
 
     public func setAutomaticEnabled(_ value: Bool) {
@@ -765,12 +731,7 @@ public final class ManualCorrectionController: ObservableObject {
         // main actor plays feedback; never perform audio work in its callback.
         // Claim synchronously so an early correction arriving before the
         // playback task cannot queue a second sound for this same word.
-        if claimWordFeedback(pid: pid, field: field, span: .init(location: 0, length: 1)) {
-            Task { @MainActor [weak self] in
-                guard let self, self.soundEnabled, !self.isPaused else { return }
-                self.successfulFeedback()
-            }
-        }
+        feedback.automatic(pid: pid, field: field, span: .init(location: 0, length: 1), deferred: true)
         return uppercase
     }
 
@@ -857,7 +818,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     // A foreground change invalidates pending work, not the global observer.
     func resetInputContext() {
-        wordFeedback.reset()
+        feedback.reset()
         undoManager.clearProtection()
         executor.routePreference = nil
         undoManager.clear()
@@ -870,12 +831,12 @@ public final class ManualCorrectionController: ObservableObject {
     func handleBoundary(_ boundary: WordBoundaryMonitor.Boundary) {
         guard !isPaused, boundaryEnabled, enabled, !translating, !recordingShortcut else { return }
         if case .began = boundary {
-            wordFeedback.boundary()
+            feedback.boundary()
             input.observed()
             if editor.trusted, allowedAutomaticContext() { monitorStatus = "Пробел получен" }
         }
         if case .pointerChanged = boundary {
-            wordFeedback.reset()
+            feedback.reset()
             input.resetInitial()
             executor.routePreference = nil
             coordinator.clearBoundary()
@@ -883,17 +844,17 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         if case .invalidated = boundary {
-            wordFeedback.reset()
+            feedback.reset()
             coordinator.clearBoundary()
             coordinator.cancelEarly()
             return
         }
-        if case .letterBegan = boundary { wordFeedback.nextLetter() }
+        if case .letterBegan = boundary { feedback.nextLetter() }
         coordinator.handle(boundary)
     }
 
     public func disable() {
-        wordFeedback.reset()
+        feedback.reset()
         // Runtime cleanup (quit / hotkey failure) is not a user's choice.
         // setEnabled(false) persists an explicit master toggle separately.
         let wasSuspending = state.suspending
@@ -993,10 +954,8 @@ public final class ManualCorrectionController: ObservableObject {
             ? "Автоматически исправлено слово. Отмена: \(shortcutText(.undo)) (10 секунд)."
             : "Раскладка текста исправлена. Отмена: \(shortcutText(.undo)) (10 секунд)."
         if automatic {
-            if claimWordFeedback(pid: context.pid, field: context.field, span: edit.replacementSpan) {
-                successfulFeedback()
-            }
-        } else { signalSuccessfulEdit() }
+            feedback.automatic(pid: context.pid, field: context.field, span: edit.replacementSpan)
+        } else { feedback.explicit() }
     }
 
     func undo() {
@@ -1009,7 +968,7 @@ public final class ManualCorrectionController: ObservableObject {
             learnedCount = learned.count
         }) { return reject(failure) }
         message = "Исправление отменено."
-        signalSuccessfulEdit()
+        feedback.explicit()
     }
 
     private func reject(_ reason: String) {

@@ -553,4 +553,50 @@ struct BoundaryRecoveryTests {
         c.refreshPermission()
         #expect(c.canCheckDelivery && !c.capitalizationEnabled)
     }
+
+    @Test func translationCancellationAndFocusValidation() async throws {
+        let editor = LocalEditor()
+        editor.open("hello", native: true)
+        editor.view.setSelectedRange(NSRange(location: 0, length: 5))
+        let session = EditorSession(editor: editor, available: { true }, effectiveAutomatic: { _ in true })
+        let context = try #require(session.focusedContext())
+        let translations = TranslationService()
+        var published: [String] = []
+        func start() -> Task<Void, Never> {
+            translations.start(original: "hello", source: .english, context: context, session: session,
+                allowed: { true }, perform: { "привет" }, completion: { result in
+                    switch result {
+                    case .ready(let edit): published.append(edit.replacement)
+                    case .stale: published.append("stale")
+                    case .failed: Issue.record("Unexpected failure")
+                    }
+                })
+        }
+        let cancelled = start()
+        let current = start()
+        await cancelled.value
+        await current.value
+        #expect(published == ["привет"])
+        let stale = start()
+        editor.open("hello", native: true)
+        await stale.value
+        #expect(published == ["привет", "stale"])
+    }
+
+    @Test func deferredSoundClaimAndPause() async {
+        let e = LocalEditor()
+        var sounds = 0
+        let feedback = FeedbackService { sounds += 1 }
+        feedback.automatic(pid: 8, field: e.field, span: .init(location: 0, length: 1), deferred: true)
+        feedback.automatic(pid: 8, field: e.field, span: .init(location: 0, length: 5))
+        #expect(sounds == 0)
+        feedback.stop()
+        await Task.yield()
+        #expect(sounds == 0)
+        feedback.boundary()
+        feedback.nextLetter()
+        feedback.automatic(pid: 8, field: e.field, span: .init(location: 6, length: 2))
+        feedback.automatic(pid: 8, field: e.field, span: .init(location: 6, length: 5))
+        #expect(sounds == 1)
+    }
 }
