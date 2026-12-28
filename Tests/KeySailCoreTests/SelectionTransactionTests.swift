@@ -52,6 +52,19 @@ struct SelectionTransactionTests {
         }
     }
 
+    @Test func finderRenamePreservesExtensionAndCaret() {
+        let caret = TextSpan(location: 3, length: 0)
+        let editor = Editor("туу.txt", caret)
+        let result = SelectionTransaction.run(originalSelection: caret, editSpan: .init(location: 0, length: 3),
+            original: "туу", replacement: "nee", finalSelection: caret,
+            focused: { editor.focused }, sameApplication: { editor.active }, selection: { editor.range },
+            text: editor.read, select: editor.select, replace: editor.replace, settle: { _ in true },
+            documentLength: 7, currentLength: { editor.document.utf16.count },
+            selectedText: { editor.read(editor.range) })
+        #expect(result == .applied)
+        #expect(editor.document == "nee.txt" && editor.range == caret && editor.attempts == 1)
+    }
+
     @Test func capitalizationPreservesSeparatorWhenEditorIgnoresCaret() throws {
         for separator in [" ", "\u{00a0}", "! ", "» "] {
             let input = "привет" + separator

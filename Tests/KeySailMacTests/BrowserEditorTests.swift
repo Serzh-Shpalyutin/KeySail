@@ -6,6 +6,30 @@ import KeySailCore
 
 @MainActor
 struct BrowserEditorTests {
+    @Test func detachedFinderRenameRequiresRealFocusAndAllSetters() {
+        let field: [String: Any] = [kAXRoleAttribute: kAXTextFieldRole,
+                                     kAXEnabledAttribute: true, kAXIsEditableAttribute: true]
+        func allowed(_ values: [String: Any], bundle: String = "com.apple.finder", owner: Bool = true,
+                     focused: Bool = true, range: Bool = true, replace: Bool = true, value: Bool = true) -> Bool {
+            AccessibleEditor.detachedFinderField(values, bundleID: bundle, ownerConfirmed: owner, focused: focused,
+                                                  canSelect: range, canReplace: replace, canSetValue: value)
+        }
+        #expect(allowed(field))
+        #expect(!allowed(field, owner: false))
+        #expect(!allowed(field, focused: false))
+        #expect(!allowed(field, range: false))
+        #expect(!allowed(field, replace: false))
+        #expect(!allowed(field, value: false))
+        #expect(!allowed(field, bundle: "com.apple.finder.fake"))
+        for (key, value) in [(kAXSubroleAttribute, kAXSecureTextFieldSubrole as Any),
+                             ("AXIsPassword", true), (kAXTitleAttribute, "Пароль"),
+                             ("AXDOMIdentifier", "html-name"), (kAXRoleAttribute, "AXList"),
+                             (kAXIsEditableAttribute, false)] {
+            var bad = field; bad[key] = value
+            #expect(!allowed(bad))
+        }
+    }
+
     @Test func protectedMetadataOverridesSearchLabel() {
         let search: [String: Any] = [kAXRoleAttribute: kAXTextFieldRole,
                                      kAXSubroleAttribute: "AXSearchField", kAXDescriptionAttribute: "Поиск"]

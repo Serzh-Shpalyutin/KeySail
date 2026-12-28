@@ -1381,7 +1381,7 @@ public final class ManualCorrectionController: ObservableObject {
         // Each phase has its own bounded five observations in the core.
         let started = ProcessInfo.processInfo.systemUptime
         func quiet() -> Bool {
-            guard context.access.remote || context.access.plainValue || context.access.verifiedKeyboardSuffix else { return true }
+            guard context.access.remote || context.access.plainValue || context.access.verifiedKeyboardSuffix || context.access.systemFilename else { return true }
             return editor.quiet(since: started)
         }
         let webQuery = context.access.inWebArea && context.access.canWriteQuery
@@ -1524,10 +1524,14 @@ public final class ManualCorrectionController: ObservableObject {
                 }
             }
         }
-        let strict = context.access.remote
+        let strict = context.access.remote || context.access.systemFilename
         let count = strict ? characterCount(on: context.field) : nil
         if strict {
-            guard let count, !context.automatic || count == startingSelection.location else {
+            // Finder leaves the filename extension to the right of the
+            // caret. Validate the complete field length, but replace only
+            // the already verified selected range in its editable name.
+            guard let count, !context.automatic || count == startingSelection.location ||
+                  (context.access.systemFilename && startingSelection.length == 0 && count >= startingSelection.location) else {
                 lastWriteStatus = "Длина поля AX не подтверждена или курсор не в конце"
                 return .unsupported
             }

@@ -122,7 +122,7 @@ public struct EditorAccess: Equatable, Sendable {
         plainValue = nativePlain || (automatic && remote && leaf && canSetValue && !browserSearch &&
             compatibility != .standard && (role == "AXTextField" || role == "AXTextArea"))
         verifiedKeyboardSuffix = keyboardCandidate && !queryOnly && !browserSearch && (remote || !direct)
-        delayed = remote || plainValue || verifiedKeyboardSuffix || compatibility == .enhanced
+        delayed = remote || plainValue || verifiedKeyboardSuffix || systemFilename || compatibility == .enhanced
     }
 
     /// The fallback only replaces a short RU/EN token. Both directions must be

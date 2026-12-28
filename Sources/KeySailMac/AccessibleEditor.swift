@@ -99,7 +99,7 @@ enum AccessibleEditor {
 
     /// The browser's own toolbar, omnibox and Find UI are outside AXWebArea.
     /// No traversal of siblings or descendants, and no caching across navigations.
-    private enum Container { case web, native, toolbar, unknown }
+    private enum Container { case web, native, toolbar, unknown, protected }
     private static func container(_ field: AXUIElement, fast: Bool = false, spotlight: Bool = false) -> Container {
         var raw: CFTypeRef?
         guard AXUIElementCopyAttributeValue(field, kAXParentAttribute as CFString, &raw) == .success else { return .unknown }
@@ -113,7 +113,7 @@ enum AccessibleEditor {
             guard let info = attributes(of: node, names: [kAXRoleAttribute, kAXSubroleAttribute, kAXParentAttribute]),
                   let role = info[kAXRoleAttribute] as? String else { return .unknown }
             if role == "AXWebArea" { return .web }
-            if info[kAXSubroleAttribute] as? String == kAXSecureTextFieldSubrole { return .unknown }
+            if info[kAXSubroleAttribute] as? String == kAXSecureTextFieldSubrole { return .protected }
             if role == kAXToolbarRole { toolbar = true }
             if role == kAXWindowRole { return toolbar ? .toolbar : .native }
             if role == kAXApplicationRole { return spotlight ? .native : .unknown }
@@ -179,6 +179,19 @@ enum AccessibleEditor {
         return emptyComposer(values, bundleID: bundleID, web: web, compatibility: compatibility)
     }
 
+    static func detachedFinderField(_ values: [String: Any], bundleID: String,
+                                    ownerConfirmed: Bool, focused: Bool, canSelect: Bool,
+                                    canReplace: Bool, canSetValue: Bool) -> Bool {
+        guard EditorAccess.finder(bundleID), ownerConfirmed, focused,
+              values[kAXRoleAttribute] as? String == kAXTextFieldRole,
+              canSelect, canReplace, canSetValue,
+              (values["AXDOMIdentifier"] as? String ?? "").isEmpty,
+              (values["AXDOMClassList"] as? [String] ?? []).isEmpty else { return false }
+        return unprotected(values, bundleID: bundleID) &&
+            !EditorAccess.isSearchMetadata(subrole: values[kAXSubroleAttribute] as? String,
+                metadata: attributes.compactMap { values[$0] as? String })
+    }
+
     static func access(_ field: AXUIElement, bundleID: String, automatic: Bool,
                        compatibility: EditorCompatibility) -> EditorAccess? {
         assessment(field, bundleID: bundleID, automatic: automatic, compatibility: compatibility).access
@@ -219,7 +232,22 @@ enum AccessibleEditor {
         // AXWindow without encountering AXWebArea. DOM labels still pass
         // the same credential/secure-field checks.
         let browserToolbar = container == .toolbar && EditorAccess.nativeBrowser(bundleID)
-        let native = (container == .native || container == .toolbar) && (!dom || browserToolbar) && automatic && compatibility != .standard
+        // Finder's inline rename field is a floating native field editor,
+        // not a descendant of the file-list AXWindow. The physical diagnostic
+        // confirmed focused AXTextField and all three supported setters.
+        var detached = false
+        if EditorAccess.finder(bundleID), container == .unknown, role == kAXTextFieldRole {
+            var pid: pid_t = 0
+            let ownerConfirmed = AXUIElementGetPid(field, &pid) == .success &&
+                NSRunningApplication(processIdentifier: pid)?.bundleIdentifier.map(EditorAccess.finder) == true &&
+                NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+            let focused = attributes(of: field, names: [kAXFocusedAttribute])?[kAXFocusedAttribute] as? Bool == true
+            detached = detachedFinderField(values, bundleID: bundleID, ownerConfirmed: ownerConfirmed,
+                focused: focused, canSelect: canSelect, canReplace: canReplace,
+                canSetValue: settable(kAXValueAttribute, on: field) == true)
+        }
+        guard container != .protected else { return (nil, "protected-ancestor") }
+        let native = (container == .native || container == .toolbar || detached) && (!dom || browserToolbar) && automatic && compatibility != .standard
         guard !dom || web || browserToolbar else { return (nil, "unverified-dom") }
         guard unprotected(values, bundleID: bundleID, native: native, nativeToolbar: browserToolbar) else {
             if values[kAXEnabledAttribute] as? Bool == false { return (nil, "disabled") }
@@ -246,7 +274,7 @@ enum AccessibleEditor {
             native: native, canSetValue: canSetValue, leaf: leaf, nativeToolbar: browserToolbar,
             textOnlySearchArea: textOnlySearchArea)
         let reason = permitted == nil ? "policy-\(compatibility.rawValue)-native=\(native)-value=\(canSetValue)" :
-            "admitted; leaf=\(leaf), textOnly=\(textOnlySearchArea)" + (telegram ? "; metadata=advertised" : "")
+            "admitted; leaf=\(leaf), textOnly=\(textOnlySearchArea)" + (telegram ? "; metadata=advertised" : "") + (detached ? "; finder-inline" : "")
         return (permitted, reason)
     }
 
