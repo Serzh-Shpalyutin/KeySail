@@ -77,7 +77,7 @@ final class EditorSession {
     }
 
     func characterCount(on field: AXUIElement) -> Int? {
-        guard !editor.secure else { return nil }
+        guard editor.trusted, !editor.secure else { return nil }
         if let n = (copy(kAXNumberOfCharactersAttribute, from: field) as? NSNumber)?.intValue { return n }
         // A confirmed native system query/name may expose its value but not
         // AXNumberOfCharacters. Never request it from an unverified control.
@@ -92,7 +92,8 @@ final class EditorSession {
     }
 
     func copy(_ attribute: String, from element: AXUIElement) -> CFTypeRef? {
-        editor.attribute(attribute, on: element)
+        guard editor.trusted, !editor.secure else { return nil }
+        return editor.attribute(attribute, on: element)
     }
 
     func range(on element: AXUIElement) -> TextSpan? {
@@ -111,7 +112,7 @@ final class EditorSession {
     }
 
     func setRange(_ span: TextSpan, on element: AXUIElement) -> Bool {
-        guard let value = axRange(span) else { return false }
+        guard editor.trusted, !editor.secure, let value = axRange(span) else { return false }
         return editor.write(kAXSelectedTextRangeAttribute, on: element, value: value) == .success
     }
 
@@ -124,11 +125,11 @@ final class EditorSession {
     }
 
     func string(in element: AXUIElement, span: TextSpan, limit: Int = ManualEditPlanner.maxSelection) -> String? {
-        guard !editor.secure, let value = axRange(span) else { return nil }
+        guard editor.trusted, !editor.secure, let value = axRange(span) else { return nil }
         var unsupported = false
         func parameterized(_ attribute: String) -> CFTypeRef? {
             var response: CFTypeRef?
-            guard !editor.secure else { return nil }
+            guard editor.trusted, !editor.secure else { return nil }
             switch editor.read(attribute, on: element, range: value, result: &response) {
             case .success: return response
             case .parameterizedAttributeUnsupported, .attributeUnsupported, .notImplemented, .noValue:

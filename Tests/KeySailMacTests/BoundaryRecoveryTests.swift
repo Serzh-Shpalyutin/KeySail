@@ -8,9 +8,10 @@ import KeySailCore
 
 @MainActor
 private final class LocalEditor: EditorEnvironment {
-    enum Behavior { case accepts, ignores, refuses, races, losesFocus, lateSelection, keyAfterRefusal }
+    enum Behavior { case accepts, ignores, refuses, races, losesFocus, lateSelection, keyAfterRefusal, lostCaret, revoke }
     var behavior = Behavior.accepts
     var trusted = true
+    var revokedAccesses = 0
     var secure = false
     var language: InputLanguage? = .russian
     var front: (pid: pid_t, bundle: String)? = (700001, "com.google.chrome")
@@ -86,18 +87,21 @@ private final class LocalEditor: EditorEnvironment {
         return NSRange(location: r.location, length: r.length)
     }
     func read(_ name: String, on field: AXUIElement, range: AXValue, result: inout CFTypeRef?) -> AXError {
+        if !trusted { revokedAccesses += 1 }
         reads += 1
         guard CFEqual(field, self.field), let r = decode(range) else { return .failure }
         result = (view.string as NSString).substring(with: r) as CFString
         return .success
     }
     func write(_ name: String, on field: AXUIElement, value: CFTypeRef) -> AXError {
+        if !trusted { revokedAccesses += 1 }
         guard CFEqual(field, self.field), !secure else { Issue.record("Unsafe write"); return .failure }
         if name == kAXSelectedTextRangeAttribute {
             guard let r = decode(value as! AXValue) else { return .failure }
             view.setSelectedRange(r)
             if r.length > 0 {
                 selections += 1
+                if behavior == .revoke { trusted = false }
                 if behavior == .lateSelection { transient = true }
                 if behavior == .losesFocus { open("safe ", native: true) }
             }
@@ -111,6 +115,7 @@ private final class LocalEditor: EditorEnvironment {
             view.setSelectedRange(NSRange(location: 0, length: view.string.utf16.count))
         } else { #expect(name == kAXSelectedTextAttribute && view.selectedRange().length > 0) }
         append(value as! String)
+        if behavior == .lostCaret { view.setSelectedRange(NSRange(location: 0, length: 0)) }
         if name == kAXValueAttribute && resetCaretAfterValue {
             view.setSelectedRange(NSRange(location: 0, length: 0))
         }
@@ -478,5 +483,43 @@ struct BoundaryRecoveryTests {
         e.behavior = .accepts
         space(c)
         #expect(e.view.string == "Привет " && c.confirmedEdits == 1 && c.boundariesReceived == 2)
+    }
+
+    @Test func confirmedTextWithLostCaretRequiresExplicitVerifiedUndo() throws {
+        for continued in [false, true] {
+            let e = LocalEditor()
+            let c = try controller(e)
+            e.open("Ghbdtn ")
+            e.language = .english
+            e.behavior = .lostCaret
+            space(c)
+            #expect(e.view.string == "Привет ")
+            #expect(e.view.selectedRange().location == 0)
+            #expect(e.writes == 1 && e.switches == 0 && c.confirmedEdits == 0)
+            e.behavior = .accepts
+            e.view.setSelectedRange(NSRange(location: 7, length: 0))
+            if continued {
+                e.append("а")
+                e.view.setSelectedRange(NSRange(location: 7, length: 0))
+            }
+            c.undo()
+            #expect(e.view.string == (continued ? "Привет а" : "Ghbdtn "))
+            #expect(e.writes == (continued ? 1 : 2))
+        }
+    }
+
+    @Test func revokedDuringSelectionStopsAllFurtherIO() throws {
+        let e = LocalEditor()
+        let c = try controller(e)
+        e.open("Ghbdtn ")
+        e.language = .english
+        e.behavior = .revoke
+        space(c)
+        #expect(!e.trusted && e.revokedAccesses == 0 && e.writes == 0)
+        e.trusted = true
+        e.open("Ghbdtn ", native: true)
+        e.behavior = .accepts
+        space(c)
+        #expect(e.view.string == "Привет " && c.automaticEnabled && c.earlyEnabled)
     }
 }

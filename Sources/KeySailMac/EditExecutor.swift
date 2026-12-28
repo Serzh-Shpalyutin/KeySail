@@ -15,7 +15,7 @@ final class EditExecutor {
 
     func replace(in context: EditorContext, span: TextSpan, expected: String, with text: String,
                          startingSelection: TextSpan, finalSelection: TextSpan,
-                         tokenEdit: Bool, limit: Int) -> SelectionTransaction.Outcome {
+                         tokenEdit: Bool, limit: Int, onCaretLoss: ((CaretRecovery) -> Void)? = nil) -> SelectionTransaction.Outcome {
         lastWriteStatus = ""
         // Remote accessibility trees may acknowledge an edit before updating.
         // Wait only on a stale observation. Never send the replacement twice.
@@ -233,6 +233,19 @@ final class EditExecutor {
             }, mayHaveWritten: {
                 dispatch != nil && dispatch != .attributeUnsupported && dispatch != .notImplemented
             })
+        // Never infer success from the setter. Only an observed replacement
+        // ending exactly at the expected caret can support explicit undo.
+        if let onCaretLoss, stage == .caretUnconfirmed, dispatch == .success,
+           startingSelection.length == 0, finalSelection.length == 0,
+           ownedSpan.location + ownedSpan.length == startingSelection.location,
+           ownedReplacement.hasPrefix(text), ownedReplacement.utf16.count - text.utf16.count <= 5,
+           session.sameField(context), session.characterCount(on: context.field) == finalSelection.location,
+           session.string(in: context.field, span: .init(location: ownedSpan.location,
+               length: ownedReplacement.utf16.count), limit: limit) == ownedReplacement,
+           session.sameFocusedElement(context), editor.quiet(since: started) {
+            onCaretLoss(CaretRecovery(count: finalSelection.location,
+                                      delimiter: String(ownedReplacement.dropFirst(text.count))))
+        }
         // A verified unchanged field and restored caret permit the other route
         // on a later word, never a second write on this operation.
         if !strict && dispatch != nil && stage == .writeRejectedRestored {

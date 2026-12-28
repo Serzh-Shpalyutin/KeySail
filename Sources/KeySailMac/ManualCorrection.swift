@@ -64,13 +64,11 @@ public final class ManualCorrectionController: ObservableObject {
     private var hotKeys: HotKeys?
     private let shortcutStore = ShortcutStore()
     private var recordingShortcut = false
-    private var recent: Undo?
+    private let undoManager = CorrectionUndoManager()
     private let casePlanner = CaseEditPlanner()
     private let translationPlanner = TranslationEditPlanner()
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = UUID()
-    private var undoneRange: (context: EditorContext, span: TextSpan, expires: Date)?
-    private var expiry: Task<Void, Never>?
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
     private var boundaryMonitor: WordBoundaryMonitor?
@@ -119,19 +117,6 @@ public final class ManualCorrectionController: ObservableObject {
         let time: Date
     }
 
-    private struct Undo {
-        let context: EditorContext
-        let edit: ManualEdit
-        let expectedSelection: TextSpan
-        let expires: Date
-        let sourceChange: InputSourceController.Change?
-        let automatic: Bool
-        let learnedLanguage: InputLanguage
-        let tokenEdit: Bool
-        let learnFromUndo: Bool
-        let readLimit: Int
-    }
-
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
          onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
@@ -175,8 +160,8 @@ public final class ManualCorrectionController: ObservableObject {
         clearBoundary()
         earlyTask?.cancel()
         cancelTranslation()
-        clearUndo()
-        undoneRange = nil
+        undoManager.clear()
+        undoManager.clearProtection()
     }
 
     public func addAppException(bundleID: String, name: String) -> String? {
@@ -603,7 +588,7 @@ public final class ManualCorrectionController: ObservableObject {
         cancelTranslation()
         clearBoundary()
         earlyTask?.cancel()
-        clearUndo()
+        undoManager.clear()
         guard let context = session.focusedContext(), (1...CaseEditPlanner.maxSource).contains(context.selection.length),
               let original = session.string(in: context.field, span: context.selection, limit: CaseEditPlanner.maxSource),
               let edit = casePlanner.selected(original, span: context.selection,
@@ -918,7 +903,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     private func stopAutomatic() {
-        undoneRange = nil
+        undoManager.clearProtection()
         earlyTask?.cancel()
         earlyTask = nil
         earlyEnabled = false
@@ -946,9 +931,9 @@ public final class ManualCorrectionController: ObservableObject {
     // A foreground change invalidates pending work, not the global observer.
     func resetInputContext() {
         wordFeedback.reset()
-        undoneRange = nil
+        undoManager.clearProtection()
         executor.routePreference = nil
-        clearUndo()
+        undoManager.clear()
         clearBoundary()
         earlyTask?.cancel()
         firstLetterTap?.reset()
@@ -1021,7 +1006,7 @@ public final class ManualCorrectionController: ObservableObject {
                 return
             }
             boundariesReceived &+= 1
-            if let recent, recent.context.pid != context.pid || !CFEqual(recent.context.field, context.field) { clearUndo() }
+            undoManager.invalidateIfChanged(context)
             if let routePreference = executor.routePreference, routePreference.pid != context.pid || !CFEqual(routePreference.field, context.field) {
                 self.executor.routePreference = nil
             }
@@ -1111,7 +1096,7 @@ public final class ManualCorrectionController: ObservableObject {
         case .discard: clearBoundary(keepWitness: true); return
         case .ready: clearBoundary(keepWitness: true, reached: true)
         }
-        let protected = protectedRange(in: context)
+        let protected = undoManager.protectedRange(in: context)
         // Explicit rules win over inferred language, spelling and case;
         // never expand recursively or reinterpret a user-authored phrase.
         if !context.access.layoutOnly, effectiveAutomatic(.substitution), substitutionPlanner.matchingRule(suffix, start: start, cursor: cursor) != nil {
@@ -1207,7 +1192,7 @@ public final class ManualCorrectionController: ObservableObject {
                   current.access.layoutOnly || !self.effectiveAutomatic(.substitution) || !self.substitutionPlanner.protectsPartial(suffix),
                   let edit = self.automaticPlanner.partialWord(suffix, start: start, cursor: cursor,
                     source: source, lexicon: self.userLexicon, exclusions: self.exclusions(in: source),
-                    undone: self.protectedRange(in: current)) else { return }
+                    undone: self.undoManager.protectedRange(in: current)) else { return }
             guard self.editor.language == source else { return }
             let correction = current.access.systemSearch && EditorAccess.spotlight(current.bundleID) &&
                 self.effectiveAutomatic(.capitalization) ? self.capitalizationPlanner.queryStart(edit,
@@ -1238,21 +1223,15 @@ public final class ManualCorrectionController: ObservableObject {
         hotKeys = nil
         if let activationToken { NSWorkspace.shared.notificationCenter.removeObserver(activationToken) }
         activationToken = nil
-        clearUndo()
+        undoManager.clear()
         enabled = false
         message = "Ручной режим выключен."
-    }
-
-    private func clearUndo() {
-        expiry?.cancel()
-        expiry = nil
-        recent = nil
     }
 
     private func convert() {
         cancelTranslation()
         clearBoundary()
-        clearUndo()
+        undoManager.clear()
         guard enabled, appAllows(.manualLayout), let context = session.focusedContext() else { return reject("Нет доступного безопасного текстового поля.") }
         let selection = context.selection
         let edit: ManualEdit?
@@ -1269,18 +1248,6 @@ public final class ManualCorrectionController: ObservableObject {
 
         guard let edit else { return reject("Нечего исправлять или текст не поддерживается.") }
         apply(edit, in: context, intent: .manual)
-    }
-
-    private func protectedRange(in context: EditorContext) -> TextSpan? {
-        guard let undoneRange else { return nil }
-        let distance = context.selection.location - undoneRange.span.location
-        guard undoneRange.expires > Date(), undoneRange.context.pid == context.pid,
-              CFEqual(undoneRange.context.field, context.field),
-              (0...ManualEditPlanner.lookBehind).contains(distance) else {
-            self.undoneRange = nil
-            return nil
-        }
-        return undoneRange.span
     }
 
     private func apply(_ edit: ManualEdit, in context: EditorContext, intent: EditIntent) {
@@ -1308,7 +1275,10 @@ public final class ManualCorrectionController: ObservableObject {
         let tokenEdit = intent.tokenEdit
         let result = executor.replace(in: context, span: edit.span, expected: edit.original,
                              with: edit.replacement, startingSelection: selection, finalSelection: after,
-                             tokenEdit: tokenEdit, limit: readLimit)
+                             tokenEdit: tokenEdit, limit: readLimit, onCaretLoss: { recovery in
+            self.undoManager.save(edit, in: context, after: after, intent: intent,
+                                  sourceChange: nil, recovery: recovery)
+        })
         guard result == .applied else {
             if automatic { automaticStatus = executor.lastWriteStatus.isEmpty
                 ? "Редактор не подтвердил замену. Режимы сохранены."
@@ -1328,16 +1298,8 @@ public final class ManualCorrectionController: ObservableObject {
         }
         if intent == .spelling { spellingStatistics.applied += 1 }
         spellingBoundary = nil
-        clearUndo()
-        recent = Undo(context: context, edit: edit, expectedSelection: after,
-                      expires: Date().addingTimeInterval(10),
-                      sourceChange: intent.changesLayout ? editor.select(edit.target) : nil, automatic: automatic,
-                      learnedLanguage: intent.learnedLanguage(for: edit),
-                      tokenEdit: tokenEdit, learnFromUndo: !context.access.layoutOnly && intent.learnsOnUndo, readLimit: readLimit)
-        expiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(10))
-            if !Task.isCancelled { self?.clearUndo() }
-        }
+        undoManager.save(edit, in: context, after: after, intent: intent,
+                         sourceChange: intent.changesLayout ? editor.select(edit.target) : nil)
         message = intent == .caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : intent == .translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
             ? "Автоматически исправлено слово. Отмена: \(shortcutText(.undo)) (10 секунд)."
             : "Раскладка текста исправлена. Отмена: \(shortcutText(.undo)) (10 секунд)."
@@ -1352,37 +1314,18 @@ public final class ManualCorrectionController: ObservableObject {
         cancelTranslation()
         clearBoundary()
         earlyTask?.cancel()
-        guard enabled, let record = recent, record.expires > Date() else {
-            clearUndo(); return reject("Нет недавнего исправления.")
-        }
-        clearUndo()
-        guard session.sameFocus(record.context, selection: record.expectedSelection),
-              session.string(in: record.context.field, span: record.edit.replacementSpan, limit: record.readLimit) == record.edit.replacement else {
-            return reject("Текст или позиция изменились. Отмена недоступна.")
-        }
-        let result = executor.replace(in: record.context, span: record.edit.replacementSpan,
-                             expected: record.edit.replacement, with: record.edit.original,
-                             startingSelection: record.expectedSelection, finalSelection: record.context.selection,
-                             tokenEdit: record.tokenEdit, limit: record.readLimit)
-        guard result == .applied else {
-            return reject("Не удалось безопасно отменить исправление.")
-        }
-        if let change = record.sourceChange { editor.restore(change) }
-        if record.automatic, session.sameField(record.context),
-           session.string(in: record.context.field, span: record.edit.span) == record.edit.original {
-            undoneRange = (record.context, record.edit.span, Date().addingTimeInterval(10))
-            if record.learnFromUndo {
-                learned.record(original: record.edit.original, source: record.learnedLanguage)
-                learnedCount = learned.count
-            }
-        }
+        guard enabled else { return reject("Нет недавнего исправления.") }
+        if let failure = undoManager.undo(using: executor, learn: { original, language in
+            learned.record(original: original, source: language)
+            learnedCount = learned.count
+        }) { return reject(failure) }
         message = "Исправление отменено."
         signalSuccessfulEdit()
     }
 
     private func reject(_ reason: String) {
         message = reason
-        NSSound.beep()
+        if editor is MacEditorEnvironment { NSSound.beep() }
     }
 
     @Published public private(set) var browserTestStatus = "Тест поля: откройте нужное поле ввода в течение 8 секунд."
