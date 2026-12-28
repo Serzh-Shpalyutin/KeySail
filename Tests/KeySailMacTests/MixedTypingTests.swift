@@ -154,6 +154,21 @@ struct MixedTypingTests {
 
 extension MixedTypingTests {
     @Test
+    func initialRussianPunctuationKeyWords() throws {
+        let planner = try makePlanner()
+        for word in ["хотя", "хочу", "хорошо", "хлеб", "хватит"] {
+            let wrong = try #require(converter.convert(word, from: .russian))
+            let edit = planner.completedWord(wrong + " ", start: 0, cursor: wrong.utf16.count + 1, source: .english, lexicon: lexicon)
+            let early = planner.partialWord(wrong, start: 0, cursor: wrong.utf16.count, source: .english, lexicon: lexicon)
+            #expect(edit?.replacement == word)
+            #expect(early?.replacement == word)
+        }
+        for literal in ["[hello", "[test", "[link]", "[]", "[a", "[jnz]", "[http://example.org]"] {
+            #expect(planner.completedWord(literal + " ", start: 0, cursor: literal.utf16.count + 1, source: .english, lexicon: lexicon) == nil)
+        }
+    }
+
+    @Test
     func contextualEditsRespectBoundaries() throws {
         let planner = try makePlanner()
         func early(_ text: String, _ source: InputLanguage, excluded: Set<String> = [],

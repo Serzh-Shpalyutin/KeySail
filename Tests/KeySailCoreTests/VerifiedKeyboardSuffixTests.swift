@@ -58,6 +58,21 @@ struct VerifiedKeyboardSuffixTests {
         }
         #expect(value == "need" && writes == 2)
     }
+    @Test func exactPhysicalPunctuationKeysDoNotPermitArbitraryBracketEdits() {
+        func eligible(_ old: String, _ new: String) -> Bool {
+            VerifiedKeyboardSuffix.eligible(old: old, new: new, span: .init(location: 0, length: old.utf16.count), caret: .init(location: old.utf16.count, length: 0))
+        }
+        #expect(eligible("[jnz ", "Хотя "))
+        #expect(eligible("[jxe", "хочу"))
+        #expect(eligible("[jhjij, ", "Хорошо, "))
+        #expect(eligible("{jnz", "Хотя"))
+        #expect(!eligible("[hello] ", "привет "))
+        #expect(!eligible("[abc]", "тест"))
+        #expect(!eligible("abc", "[test]"))
+        #expect(!eligible("https://[jnz", "хотя"))
+        #expect(!eligible("[jnz ", "другое "))
+    }
+
     @Test func unsafeSuffixAndSensitiveFieldsRejected() {
         for original in ["abc123", "secret@example.com", "a\nb", "😀", String(repeating: "a", count: 41)] {
             #expect(!VerifiedKeyboardSuffix.eligible(old: original, new: "тест", span: .init(location: 0, length: original.utf16.count), caret: .init(location: original.utf16.count, length: 0)))

@@ -292,6 +292,20 @@ struct BoundaryRecoveryTests {
         #expect(e.view.selectedRange() == NSRange(location: 5, length: 0))
     }
 
+    @Test func keyboardRouteCorrectsLeadingRussianPhysicalKeyInCodex() throws {
+        let e = LocalEditor()
+        let c = try controller(e)
+        e.open("[jnz ")
+        e.front = (700001, "com.openai.codex")
+        e.language = .english
+        e.behavior = .refuses
+        e.keyboardEditingAvailable = true
+        space(c)
+        #expect(e.view.string == "Хотя ")
+        #expect(e.keyboardWrites == 1 && e.writes == 0 && c.confirmedEdits == 1)
+        #expect(e.view.selectedRange() == NSRange(location: 5, length: 0))
+    }
+
     @Test func refusedThenSameFieldPlainAndNative() throws {
         for failure in [LocalEditor.Behavior.ignores, .refuses] {
             let e = LocalEditor()

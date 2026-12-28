@@ -163,7 +163,8 @@ final class EditorSession {
               access.systemSearch ? systemQueryAllowsRange(query, span: span, field: element) : access.browserSearch ? SearchTransaction.accepts(query) : query.unicodeScalars.allSatisfy({
                   (65...90).contains($0.value) || (97...122).contains($0.value) ||
                   (1040...1103).contains($0.value) || $0 == "ё" || $0 == "Ё" ||
-                  " \u{00a0}.,!?;:'-".unicodeScalars.contains($0)
+                  " \u{00a0}.,!?;:'-".unicodeScalars.contains($0) ||
+                  (access.verifiedKeyboardSuffix && "[]{}\"<>".unicodeScalars.contains($0))
               }), !editor.secure else { return nil }
         return (query as NSString).substring(with: NSRange(location: span.location, length: span.length))
     }

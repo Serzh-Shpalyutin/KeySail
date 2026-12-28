@@ -17,16 +17,43 @@ public enum VerifiedKeyboardSuffix {
             selected.length == caret.location - selected.location
     }
 
+    private static let physicalKeys = "[]{}\"<>"
+
+    /// Permit newly supported punctuation only when it is demonstrably an
+    /// English-layout physical letter key in a recognized edit. The proof
+    /// is the exact RU mapping (case may be folded by capitalization);
+    /// keep the same already-entered prose delimiter if present. No general
+    /// bracketed expressions, URLs, markup, or arbitrary punctuation edits.
+    private static func physicalKeyEvidence(old: String, new: String) -> Bool {
+        let hasExtra = { (value: String) in value.contains { physicalKeys.contains($0) } }
+        guard hasExtra(old) || hasExtra(new) else { return true }
+        let before = old.split(whereSeparator: \.isWhitespace).map(String.init)
+        let after = new.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard before.count == after.count else { return false }
+        return zip(before, after).allSatisfy { a, b in
+            guard hasExtra(a) || hasExtra(b) else { return true }
+            var source = a, target = b
+            for _ in 0...4 {
+                if hasExtra(source), !hasExtra(target), !target.isEmpty,
+                   target.unicodeScalars.allSatisfy({ (1040...1103).contains($0.value) || $0 == "ё" || $0 == "Ё" }),
+                   LayoutConverter().convert(source, from: .english)?.lowercased() == target.lowercased() { return true }
+                guard let last = source.last, target.last == last, ".,!?;:\"".contains(last) else { return false }
+                source.removeLast(); target.removeLast()
+            }
+            return false
+        }
+    }
+
     public static func eligible(old: String, new: String, span: TextSpan, caret: TextSpan) -> Bool {
         func valid(_ value: String) -> Bool {
             (1...40).contains(value.utf16.count) && value.contains(where: \.isLetter) &&
             value.unicodeScalars.allSatisfy {
                 (65...90).contains($0.value) || (97...122).contains($0.value) ||
                 (1040...1103).contains($0.value) || $0 == "ё" || $0 == "Ё" ||
-                " \u{00a0}.,!?;:'-".unicodeScalars.contains($0)
+                (" \u{00a0}.,!?;:'-" + physicalKeys).unicodeScalars.contains($0)
             }
         }
-        return old != new && valid(old) && valid(new) && span.location >= 0 &&
+        return old != new && valid(old) && valid(new) && physicalKeyEvidence(old: old, new: new) && span.location >= 0 &&
             span.length == old.utf16.count && caret.length == 0 &&
             span.location <= caret.location && caret.location - span.location == span.length
     }
