@@ -680,12 +680,16 @@ public final class ManualCorrectionController: ObservableObject {
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(45))
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.008)
-        guard let element = session.copy(kAXFocusedUIElementAttribute, from: application),
-              CFGetTypeID(element) == AXUIElementGetTypeID() else {
+        func resolveInitialFocus() -> AXUIElement? {
+            if bundle == "com.openai.codex" { return editor.focused(pid, timeout: 0.008) }
+            guard let element = session.copy(kAXFocusedUIElementAttribute, from: application),
+                  CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
+            return (element as! AXUIElement)
+        }
+        guard let field = resolveInitialFocus() else {
             initialStatus = "Первая буква пропущена — нет фокуса AX"
             return nil
         }
-        let field = element as! AXUIElement
         AXUIElementSetMessagingTimeout(field, 0.008)
         guard AccessibleEditor.canCapitalize(field, bundleID: bundle, compatibility: session.appPolicy.compatibility(in: bundle))
         else {
@@ -705,7 +709,7 @@ public final class ManualCorrectionController: ObservableObject {
             return nil
         }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let current = session.copy(kAXFocusedUIElementAttribute, from: application), CFEqual(current, field),
+              let current = resolveInitialFocus(), CFEqual(current, field),
               session.characterCount(on: field) == 0, session.range(on: field) == TextSpan(location: 0, length: 0),
               InputSourceController.selectedLanguage() == language,
               !IsSecureEventInputEnabled(), ContinuousClock.now < deadline else {

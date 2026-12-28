@@ -38,6 +38,8 @@ struct MacEditorEnvironment: EditorEnvironment {
     var trusted: Bool { AXIsProcessTrusted() }
     var secure: Bool { IsSecureEventInputEnabled() }
     var language: InputLanguage? { InputSourceController.selectedLanguage() }
+    private static var codexActivation = CodexFocusRecovery.ActivationGate()
+    private static var codexActivationStatus = "не запрашивалась"
     var front: (pid: pid_t, bundle: String)? {
         // Spotlight is an overlay: NSWorkspace can still report the app
         // underneath it. Prefer the actual system AX focus only for this
@@ -111,7 +113,14 @@ struct MacEditorEnvironment: EditorEnvironment {
             AXUIElementSetMessagingTimeout(app, 0.1)
             return "\(id): " + probe(app, kAXFocusedUIElementAttribute)
         }
-        return (["Workspace: " + workspace, "AX app: " + active, "AX field: " + focused] + details).joined(separator: "\n")
+        var report = ["Workspace: " + workspace, "AX app: " + active, "AX field: " + focused] + details
+        if workspace.lowercased() == "com.openai.codex", let app = NSWorkspace.shared.frontmostApplication {
+            let target = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(target, 0.1)
+            report.append("Codex AX window: " + probe(target, kAXFocusedWindowAttribute))
+            report.append("Codex AX activation: " + Self.codexActivationStatus)
+        }
+        return report.joined(separator: "\n")
     }
     func focused(_ pid: pid_t, timeout: Float) -> AXUIElement? {
         if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
@@ -128,13 +137,60 @@ struct MacEditorEnvironment: EditorEnvironment {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
-        guard let element = attribute(kAXFocusedUIElementAttribute, on: app),
-              CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
-        let field = element as! AXUIElement
-        guard owner(of: field)?.pid == pid else { return nil }
-        AXUIElementSetMessagingTimeout(field, 0.075)
-        return field
+        if let field = elementAttribute(kAXFocusedUIElementAttribute, on: app), owner(of: field)?.pid == pid {
+            AXUIElementSetMessagingTimeout(field, 0.075)
+            return field
+        }
+        // Codex may transiently omit its application-level focused element.
+        // An explicitly reported field in its active window is safe to try;
+        // the standard field admission / protected-input checks still apply.
+        guard NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() == "com.openai.codex" else { return nil }
+        func active() -> Bool {
+            trusted && !secure && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+        }
+        let recovered = CodexFocusRecovery.choose(active: active, system: { systemFocusedField() },
+            focusedWindow: { elementAttribute(kAXFocusedWindowAttribute, on: app) },
+            focusedIn: { window in
+                AXUIElementSetMessagingTimeout(window, timeout)
+                guard attribute(kAXRoleAttribute, on: window) as? String == kAXWindowRole else { return nil }
+                return elementAttribute(kAXFocusedUIElementAttribute, on: window)
+            }, owns: { owner(of: $0)?.pid == pid }, isFocused: { field in
+                AXUIElementSetMessagingTimeout(field, timeout)
+                return attribute(kAXFocusedAttribute, on: field) as? Bool == true
+            })
+        if let recovered {
+            AXUIElementSetMessagingTimeout(recovered, 0.075)
+            return recovered
+        }
+        // Chromium-family assistive integration is opt-in via the target's
+        // advertised setter. Never change OS permissions, force a different
+        // app's settings, or do this from the latency-sensitive first-key tap.
+        // A missing field is still a rejected edit; a later physical key may
+        // use the ordinary verified route once the renderer exposes focus.
+        if timeout >= 0.04, active(), Self.codexActivation.take(pid) {
+            let name = "AXManualAccessibility"
+            var settable = DarwinBoolean(false)
+            let check = AXUIElementIsAttributeSettable(app, name as CFString, &settable)
+            if check == .success && settable.boolValue, active() {
+                if attribute(name, on: app) as? Bool == true {
+                    Self.codexActivationStatus = "уже активна"
+                } else if active() {
+                    let result = AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue)
+                    Self.codexActivationStatus = "запрос: \(result.rawValue)"
+                }
+            } else {
+                Self.codexActivationStatus = "не поддерживается: \(check.rawValue)"
+            }
+        }
+        return nil
     }
+
+    private func elementAttribute(_ name: String, on element: AXUIElement) -> AXUIElement? {
+        guard trusted, !secure, let raw = attribute(name, on: element),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return (raw as! AXUIElement)
+    }
+
     func access(_ field: AXUIElement, bundleID: String, automatic: Bool,
                 compatibility: EditorCompatibility) -> EditorAccess? {
         AccessibleEditor.access(field, bundleID: bundleID, automatic: automatic, compatibility: compatibility)
