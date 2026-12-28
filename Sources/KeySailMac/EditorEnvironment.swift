@@ -39,6 +39,16 @@ struct MacEditorEnvironment: EditorEnvironment {
     var secure: Bool { IsSecureEventInputEnabled() }
     var language: InputLanguage? { InputSourceController.selectedLanguage() }
     var front: (pid: pid_t, bundle: String)? {
+        // Spotlight is an overlay: NSWorkspace can still report the app
+        // underneath it. Prefer the actual system AX focus only for this
+        // exact Apple process; never route an edit into the underlying app.
+        guard trusted, !secure else { return nil }
+        if !NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Spotlight").isEmpty {
+            if let app = systemFocusedElement(kAXFocusedApplicationAttribute),
+               let owner = owner(of: app), EditorAccess.spotlight(owner.bundle) { return owner }
+            if let field = systemFocusedField(), let owner = owner(of: field),
+               EditorAccess.spotlight(owner.bundle) { return owner }
+        }
         guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier else { return nil }
         return (app.processIdentifier, bundle.lowercased())
     }
@@ -46,12 +56,41 @@ struct MacEditorEnvironment: EditorEnvironment {
         InputSourceController.select(language)
     }
     func restore(_ change: InputSourceController.Change) { InputSourceController.restore(change) }
+    private func owner(of field: AXUIElement) -> (pid: pid_t, bundle: String)? {
+        var owner: pid_t = 0
+        guard AXUIElementGetPid(field, &owner) == .success,
+              let app = NSRunningApplication(processIdentifier: owner),
+              let bundle = app.bundleIdentifier else { return nil }
+        return (owner, bundle.lowercased())
+    }
+    private func systemFocusedField() -> AXUIElement? { systemFocusedElement(kAXFocusedUIElementAttribute) }
+    private func systemFocusedElement(_ attributeName: String) -> AXUIElement? {
+        guard trusted, !secure else { return nil }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.015)
+        guard let raw = attribute(attributeName, on: system),
+              CFGetTypeID(raw) == AXUIElementGetTypeID() else { return nil }
+        return raw as! AXUIElement
+    }
     func focused(_ pid: pid_t, timeout: Float) -> AXUIElement? {
+        if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+           EditorAccess.spotlight(bundle) || EditorAccess.finder(bundle) {
+            if let field = systemFocusedField(), owner(of: field)?.pid == pid {
+                AXUIElementSetMessagingTimeout(field, 0.075)
+                return field
+            }
+            // A Spotlight overlay must be the actual system focused element.
+            if EditorAccess.spotlight(bundle) {
+                guard let actual = systemFocusedElement(kAXFocusedApplicationAttribute),
+                      owner(of: actual)?.pid == pid else { return nil }
+            }
+        }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
         guard let element = attribute(kAXFocusedUIElementAttribute, on: app),
               CFGetTypeID(element) == AXUIElementGetTypeID() else { return nil }
         let field = element as! AXUIElement
+        guard owner(of: field)?.pid == pid else { return nil }
         AXUIElementSetMessagingTimeout(field, 0.075)
         return field
     }

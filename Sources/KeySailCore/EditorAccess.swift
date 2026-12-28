@@ -10,6 +10,12 @@ public struct EditorAccess: Equatable, Sendable {
     public let queryOnly: Bool
     public let browserSearch: Bool
     public let canWriteQuery: Bool
+    public let systemSearch: Bool
+    public let systemFilename: Bool
+    public var layoutOnly: Bool { queryOnly || systemFilename }
+
+    public static func spotlight(_ bundleID: String) -> Bool { bundleID.lowercased() == "com.apple.spotlight" }
+    public static func finder(_ bundleID: String) -> Bool { bundleID.lowercased() == "com.apple.finder" }
     private let direct: Bool
     /// These editors may report an AX selection after the renderer has
     /// already collapsed it. A posted keystroke has no target text range.
@@ -55,6 +61,13 @@ public struct EditorAccess: Equatable, Sendable {
         let single = role == "AXTextField" || role == "AXComboBox"
         let metadata = Self.queryMetadata(metadata, bundleID: bundleID, native: native && !inWebArea && single, nativeToolbar: nativeToolbar)
         let search = Self.isSearchMetadata(subrole: subrole, metadata: metadata)
+        let systemQuery = automatic && native && !inWebArea && compatibility != .standard && single && canSetValue && canSelect &&
+            (Self.spotlight(bundleID) || Self.finder(bundleID)) &&
+            (search || (Self.spotlight(bundleID) && metadata.contains(where: { $0.lowercased() == "spotlight" }))) &&
+            !ApplicationPolicy.sensitive([subrole ?? ""] + metadata)
+        let filename = automatic && native && !inWebArea && Self.finder(bundleID) &&
+            role == "AXTextField" && !search && canSelect && (canReplace || canSetValue) &&
+            !metadata.contains(where: { ["pathtextfield", "path", "go to folder", "переход к папке"].contains($0.lowercased()) })
         let nativeQuery = native && !inWebArea && automatic && compatibility != .standard &&
             Self.nativeBrowser(bundleID) && single && canSetValue &&
             (metadata.contains("BrowserSearch") || (bundleID.lowercased() == "ru.yandex.desktop.yandex-browser" && search) || nativeToolbar) && !ApplicationPolicy.sensitive([subrole ?? ""] + metadata)
@@ -62,18 +75,22 @@ public struct EditorAccess: Equatable, Sendable {
         // AXValue but not the AXSelectedText setter. This is not a browser
         // omnibox or a structured document: permit a bounded plain edit.
         let nativePlain = automatic && native && !inWebArea && !ApplicationPolicy.isBrowser(bundleID) &&
-            role == "AXTextField" && canSetValue && compatibility != .standard && !search
+            role == "AXTextField" && canSetValue && compatibility != .standard && !search && !Self.finder(bundleID) && !Self.spotlight(bundleID)
         let keyboardCandidate = automatic && compatibility != .standard && !search &&
             (nativePlain || role == "AXTextArea" || (inWebArea && (role == "AXTextField" || (role == "AXGroup" && editable == true))))
         guard editable != false, canSelect || keyboardCandidate || (automatic && canSetValue && search && (inWebArea || nativeQuery)),
-              nativeQuery || ApplicationPolicy.safeField(bundleID: bundleID, automatic: automatic,
+              (nativeQuery || systemQuery) || ApplicationPolicy.safeField(bundleID: bundleID, automatic: automatic,
                   multiline: role == "AXTextArea", subrole: subrole, metadata: metadata,
                   inWebArea: inWebArea, compatibility: compatibility) else { return nil }
+        // No generic fallback into Spotlight actions or result rows. Finder
+        // must expose a native editable control, not a selected file row.
+        guard !Self.spotlight(bundleID) || systemQuery,
+              !Self.finder(bundleID) || !automatic || systemQuery || filename else { return nil }
         switch role {
         case "AXTextField", "AXTextArea": break
         case "AXComboBox":
             guard compatibility != .standard,
-                  nativeQuery || subrole == "AXSearchField" ||
+                  nativeQuery || systemQuery || subrole == "AXSearchField" ||
                     (inWebArea && (editable == true || ApplicationPolicy.isSearch(subrole, metadata))) else { return nil }
         case "AXGroup":
             guard inWebArea, editable == true, compatibility != .standard else { return nil }
@@ -84,9 +101,11 @@ public struct EditorAccess: Equatable, Sendable {
         let webQuery = web && automatic && search &&
             (single || role == "AXTextArea" || role == "AXGroup") &&
             ApplicationPolicy.isBrowser(bundleID)
-        guard nativeQuery || canReplace || web || keyboardCandidate || compatibility == .enhanced else { return nil }
-        queryOnly = nativeQuery || (webQuery && canSetValue && !single)
-        browserSearch = nativeQuery || (web && search && (single || role == "AXTextArea" || role == "AXGroup"))
+        guard nativeQuery || systemQuery || filename || canReplace || web || keyboardCandidate || compatibility == .enhanced else { return nil }
+        systemSearch = systemQuery
+        systemFilename = filename
+        queryOnly = systemQuery || nativeQuery || (webQuery && canSetValue && !single)
+        browserSearch = systemQuery || nativeQuery || (web && search && (single || role == "AXTextArea" || role == "AXGroup"))
         // Some browser search text areas expose AXStaticText children for
         // their rendered characters. They are not structured editors.
         canWriteQuery = browserSearch && canSetValue && (single ||
@@ -95,7 +114,7 @@ public struct EditorAccess: Equatable, Sendable {
         self.inWebArea = inWebArea
         direct = canSelect && canReplace
         let desktop = ["com.openai.codex", "com.openai.chat"].contains(bundleID.lowercased())
-        remote = inWebArea || ApplicationPolicy.isBrowser(bundleID) || desktop
+        remote = inWebArea || ApplicationPolicy.isBrowser(bundleID) || desktop || systemQuery
         // Never set the value of a document/structured editor. Blink can
         // replace its entire DOM with innerText without notifying the site.
         plainValue = nativePlain || (automatic && remote && leaf && canSetValue && !browserSearch &&

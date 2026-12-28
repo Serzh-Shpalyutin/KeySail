@@ -39,6 +39,50 @@ public enum SearchTransaction {
         }
     }
 
+    /// Spotlight appends a completion as a selected suffix. The prefix is
+    /// the user's typed query; the completion need not be read or retained.
+    /// Call only after a physical letter and proven system search focus.
+    public static func completePrefix(original: String, replacement: String, selection: TextSpan,
+                                      editSpan: TextSpan, focused: () -> Bool, count: () -> Int?,
+                                      selected: () -> TextSpan?, text: (TextSpan) -> String?,
+                                      write: (String) -> Void, collapse: (TextSpan) -> Void,
+                                      settle: (Int) -> Bool) -> SelectionTransaction.Outcome {
+        let cursor = selection.location
+        guard selection.length > 0, (2...limit).contains(cursor),
+              selection.length <= limit - cursor, editSpan.length == original.utf16.count,
+              editSpan.location >= 0, editSpan.location == cursor - editSpan.length,
+              original != replacement, accepts(original), accepts(replacement),
+              focused(), count() == cursor + selection.length, selected() == selection else { return .unchanged }
+        let span = TextSpan(location: 0, length: cursor)
+        guard let before = text(span), accepts(before), before.utf16.count == cursor,
+              (before as NSString).substring(from: editSpan.location) == original else { return .unchanged }
+        let prefix = (before as NSString).substring(to: editSpan.location)
+        guard prefix.isEmpty || prefix.last == " " || prefix.last == "\u{00a0}" else { return .unchanged }
+        let after = prefix + replacement
+        guard accepts(after), focused(), count() == cursor + selection.length,
+              selected() == selection, text(span) == before else { return .unchanged }
+        write(after)
+        let result = TextSpan(location: 0, length: after.utf16.count)
+        let end = TextSpan(location: result.length, length: 0)
+        func valid() -> Bool {
+            guard focused(), let n = count(), let observed = selected(), n >= end.location,
+                  n <= limit, observed.location == end.location,
+                  observed.length == n - end.location else { return false }
+            return text(result) == after
+        }
+        var repaired = false
+        for delay in [3, 6, 12, 18, 24] {
+            guard settle(delay), focused() else { return .unconfirmed }
+            if valid() { return settle(20) && valid() ? .applied : .unconfirmed }
+            // Correct only an exact reset on the confirmed new query.
+            if !repaired, count() == result.length, text(result) == after,
+               selected() == .init(location: 0, length: 0) {
+                collapse(end); repaired = true
+            }
+        }
+        return .unconfirmed
+    }
+
     public static func run(original: String, replacement: String, caret: TextSpan, editSpan: TextSpan? = nil,
                            field: Field = .search, repairStartReset: Bool = false,
                            focused: () -> Bool, count: () -> Int?, selection: () -> TextSpan?,

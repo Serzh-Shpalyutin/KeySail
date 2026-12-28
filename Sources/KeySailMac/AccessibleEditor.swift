@@ -99,7 +99,7 @@ enum AccessibleEditor {
     /// The browser's own toolbar, omnibox and Find UI are outside AXWebArea.
     /// No traversal of siblings or descendants, and no caching across navigations.
     private enum Container { case web, native, toolbar, unknown }
-    private static func container(_ field: AXUIElement, fast: Bool = false) -> Container {
+    private static func container(_ field: AXUIElement, fast: Bool = false, spotlight: Bool = false) -> Container {
         var raw: CFTypeRef?
         guard AXUIElementCopyAttributeValue(field, kAXParentAttribute as CFString, &raw) == .success else { return .unknown }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(fast ? 24 : 50))
@@ -115,7 +115,7 @@ enum AccessibleEditor {
             if info[kAXSubroleAttribute] as? String == kAXSecureTextFieldSubrole { return .unknown }
             if role == kAXToolbarRole { toolbar = true }
             if role == kAXWindowRole { return toolbar ? .toolbar : .native }
-            if role == kAXApplicationRole { return .unknown }
+            if role == kAXApplicationRole { return spotlight ? .native : .unknown }
             raw = info[kAXParentAttribute] as CFTypeRef?
         }
         return .unknown
@@ -203,9 +203,11 @@ enum AccessibleEditor {
         let dom = !((values["AXDOMIdentifier"] as? String ?? "").isEmpty) ||
             !((values["AXDOMClassList"] as? [String] ?? []).isEmpty)
         let desktop = ["com.openai.codex", "com.openai.chat"].contains(bundleID.lowercased())
-        let webCandidate = ApplicationPolicy.isBrowser(bundleID) || desktop || !canReplace || dom ||
+        let spotlight = EditorAccess.spotlight(bundleID)
+        let system = spotlight || EditorAccess.finder(bundleID)
+        let webCandidate = system || ApplicationPolicy.isBrowser(bundleID) || desktop || !canReplace || dom ||
             role == kAXGroupRole || role == kAXComboBoxRole
-        let container = telegram ? .native : (webCandidate ? container(field) : .unknown)
+        let container = telegram ? .native : (webCandidate ? container(field, spotlight: spotlight) : .unknown)
         let web = container == .web
         // Browser chrome can itself have a DOM-style identifier. A toolbar
         // is accepted as native only after its full ancestry reaches an
