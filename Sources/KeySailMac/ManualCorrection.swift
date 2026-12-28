@@ -69,14 +69,11 @@ public final class ManualCorrectionController: ObservableObject {
     private let translationPlanner = TranslationEditPlanner()
     private var translationTask: Task<Void, Never>?
     private var translationGeneration = UUID()
-    private var undoneRange: (context: Context, span: TextSpan, expires: Date)?
+    private var undoneRange: (context: EditorContext, span: TextSpan, expires: Date)?
     private var expiry: Task<Void, Never>?
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
     private var boundaryMonitor: WordBoundaryMonitor?
-    // Only the current field and the alternative write capability; never text.
-    private var routePreference: (pid: pid_t, field: AXUIElement, route: EditorAccess.Write)?
-    private var lastWriteStatus = ""
     private var pendingBoundary: PendingBoundary?
     private var boundaryTask: Task<Void, Never>?
     private let automaticPlanner: AutomaticEditPlanner
@@ -101,11 +98,14 @@ public final class ManualCorrectionController: ObservableObject {
     private var vocabulary = UserVocabulary()
     private var earlyTask: Task<Void, Never>?
     private let appStore = AppExceptionStore()
-    private var appPolicy = ApplicationPolicy()
+    private lazy var session = EditorSession(editor: editor, available: { [weak self] in
+        self?.isPaused == false
+    }, effectiveAutomatic: { [weak self] in self?.effectiveAutomatic($0) == true })
+    private lazy var executor = EditExecutor(session: session)
 
     // Keep only field identity and a possible Space position, never a token.
     private struct SpellingBoundary {
-        let context: Context
+        let context: EditorContext
         let source: InputLanguage
         let time: Date
     }
@@ -114,21 +114,13 @@ public final class ManualCorrectionController: ObservableObject {
         let spelling: Bool
         let previous: ClosedRange<Int>?
         let missedCase: ClosedRange<Int>?
-        let context: Context
+        let context: EditorContext
         let source: InputLanguage
         let time: Date
     }
 
-    private struct Context {
-        let pid: pid_t
-        let bundleID: String
-        let automatic: Bool
-        let field: AXUIElement
-        let access: EditorAccess
-        let selection: TextSpan
-    }
     private struct Undo {
-        let context: Context
+        let context: EditorContext
         let edit: ManualEdit
         let expectedSelection: TextSpan
         let expires: Date
@@ -179,7 +171,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func refreshAppPolicy() {
         appExceptions = appStore.entries
-        appPolicy = ApplicationPolicy(exceptions: appExceptions)
+        session.appPolicy = ApplicationPolicy(exceptions: appExceptions)
         clearBoundary()
         earlyTask?.cancel()
         cancelTranslation()
@@ -210,7 +202,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func appAllows(_ feature: AppFeature) -> Bool {
         guard !isPaused, !editor.secure, let id = editor.front?.bundle else { return false }
-        return appPolicy.allows(feature, in: id)
+        return session.appPolicy.allows(feature, in: id)
     }
 
     private func effectiveAutomatic(_ feature: AppFeature) -> Bool {
@@ -612,13 +604,13 @@ public final class ManualCorrectionController: ObservableObject {
         clearBoundary()
         earlyTask?.cancel()
         clearUndo()
-        guard let context = focusedContext(), (1...CaseEditPlanner.maxSource).contains(context.selection.length),
-              let original = string(in: context.field, span: context.selection, limit: CaseEditPlanner.maxSource),
+        guard let context = session.focusedContext(), (1...CaseEditPlanner.maxSource).contains(context.selection.length),
+              let original = session.string(in: context.field, span: context.selection, limit: CaseEditPlanner.maxSource),
               let edit = casePlanner.selected(original, span: context.selection,
                       layout: InputSourceController.selectedLanguage() ?? .english) else {
             return reject("Выдели текст с буквами (до 2 000 символов).")
         }
-        apply(edit, in: context, automatic: false, changeLayout: false, caseChange: true)
+        apply(edit, in: context, intent: .caseChange)
     }
 
     public func refreshTranslationAvailability() async {
@@ -668,9 +660,9 @@ public final class ManualCorrectionController: ObservableObject {
             translationMessage = "Сначала загрузи языки в настройках KeySail."
             return reject(translationMessage)
         }
-        guard let context = focusedContext(), context.selection.length > 0,
+        guard let context = session.focusedContext(), context.selection.length > 0,
               context.selection.length <= TranslationEditPlanner.maxSource,
-              let original = string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource),
+              let original = session.string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource),
               let source = translationPlanner.sourceLanguage(original) else {
             return reject("Выдели русский или английский текст (до 2 000 символов).")
         }
@@ -689,11 +681,11 @@ public final class ManualCorrectionController: ObservableObject {
                 let translated = try await LocalTranslation.translate(original, from: source)
                 guard !Task.isCancelled, let self, self.translationGeneration == generation,
                       self.translationEnabled, self.enabled, self.appAllows(.translation),
-                      self.sameFocus(context, selection: context.selection),
-                      self.string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource) == original,
+                      self.session.sameFocus(context, selection: context.selection),
+                      self.session.string(in: context.field, span: context.selection, limit: TranslationEditPlanner.maxSource) == original,
                       let edit = self.translationPlanner.edit(original: original, translated: translated,
                                                              span: context.selection, source: source) else { return }
-                self.apply(edit, in: context, automatic: false, changeLayout: false, translation: true)
+                self.apply(edit, in: context, intent: .translation)
                 self.translationMessage = "Локальные языки RU/EN готовы."
             } catch {
                 guard !Task.isCancelled, let self, self.translationGeneration == generation else { return }
@@ -796,19 +788,19 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func initialBeforeInput(_ pid: pid_t, _ bundle: String, _ code: UInt16) -> UInt16? {
         guard enabled, capitalizationEnabled, !recordingShortcut, !translating,
-              appPolicy.allows(.capitalization, in: bundle), AXIsProcessTrusted(), !IsSecureEventInputEnabled()
+              session.appPolicy.allows(.capitalization, in: bundle), AXIsProcessTrusted(), !IsSecureEventInputEnabled()
         else { return nil }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(45))
         let application = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(application, 0.008)
-        guard let element = copy(kAXFocusedUIElementAttribute, from: application),
+        guard let element = session.copy(kAXFocusedUIElementAttribute, from: application),
               CFGetTypeID(element) == AXUIElementGetTypeID() else {
             initialStatus = "Первая буква пропущена — нет фокуса AX"
             return nil
         }
         let field = element as! AXUIElement
         AXUIElementSetMessagingTimeout(field, 0.008)
-        guard AccessibleEditor.canCapitalize(field, bundleID: bundle, compatibility: appPolicy.compatibility(in: bundle))
+        guard AccessibleEditor.canCapitalize(field, bundleID: bundle, compatibility: session.appPolicy.compatibility(in: bundle))
         else {
             initialStatus = "Ввод без изменения — пустое поле сообщения не подтверждено"
             return nil
@@ -826,8 +818,8 @@ public final class ManualCorrectionController: ObservableObject {
             return nil
         }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let current = copy(kAXFocusedUIElementAttribute, from: application), CFEqual(current, field),
-              characterCount(on: field) == 0, range(on: field) == TextSpan(location: 0, length: 0),
+              let current = session.copy(kAXFocusedUIElementAttribute, from: application), CFEqual(current, field),
+              session.characterCount(on: field) == 0, session.range(on: field) == TextSpan(location: 0, length: 0),
               InputSourceController.selectedLanguage() == language,
               !IsSecureEventInputEnabled(), ContinuousClock.now < deadline else {
             initialStatus = "Первая буква пропущена — задержка или смена поля"
@@ -955,7 +947,7 @@ public final class ManualCorrectionController: ObservableObject {
     func resetInputContext() {
         wordFeedback.reset()
         undoneRange = nil
-        routePreference = nil
+        executor.routePreference = nil
         clearUndo()
         clearBoundary()
         earlyTask?.cancel()
@@ -973,7 +965,7 @@ public final class ManualCorrectionController: ObservableObject {
         if case .pointerChanged = boundary {
             wordFeedback.reset()
             firstLetterTap?.reset()
-            routePreference = nil
+            executor.routePreference = nil
             clearBoundary()
             earlyTask?.cancel()
             return
@@ -992,7 +984,7 @@ public final class ManualCorrectionController: ObservableObject {
             if pendingBoundary?.context.access.remote == true {
                 lastIssue = "Следующая буква пришла раньше подтверждения пробела"
                 if let pending = pendingBoundary, pending.context.access.plainValue,
-                   effectiveAutomatic(.capitalization), sameFocusedElement(pending.context) {
+                   effectiveAutomatic(.capitalization), session.sameFocusedElement(pending.context) {
                     missedCapitalization = SpellingBoundary(context: pending.context,
                         source: pending.source, time: pending.time)
                 }
@@ -1021,17 +1013,17 @@ public final class ManualCorrectionController: ObservableObject {
             let prior = spellingBoundary
             let missed = missedCapitalization
             clearBoundary()
-            guard let context = focusedContext(automatic: true, anchorOnly: true),
+            guard let context = session.focusedContext(automatic: true, anchorOnly: true),
                   context.selection.length == 0 || (context.access.browserSearch &&
-                    characterCount(on: context.field) == context.selection.location + context.selection.length) else {
+                    session.characterCount(on: context.field) == context.selection.location + context.selection.length) else {
                 automaticStatus = "Поле или позиция курсора недоступны. Операция пропущена."
                 lastIssue = automaticStatus
                 return
             }
             boundariesReceived &+= 1
             if let recent, recent.context.pid != context.pid || !CFEqual(recent.context.field, context.field) { clearUndo() }
-            if let routePreference, routePreference.pid != context.pid || !CFEqual(routePreference.field, context.field) {
-                self.routePreference = nil
+            if let routePreference = executor.routePreference, routePreference.pid != context.pid || !CFEqual(routePreference.field, context.field) {
+                self.executor.routePreference = nil
             }
             guard let source = editor.language else {
                 automaticStatus = "Текущая раскладка не распознана."
@@ -1087,8 +1079,8 @@ public final class ManualCorrectionController: ObservableObject {
               self.editor.language == pending.source else {
             clearBoundary(); return
         }
-        guard let context = focusedContext(automatic: true) else {
-            if pending.context.access.remote && sameFocusedElement(pending.context) { return }
+        guard let context = session.focusedContext(automatic: true) else {
+            if pending.context.access.remote && session.sameFocusedElement(pending.context) { return }
             clearBoundary(); return
         }
         guard context.pid == pending.context.pid,
@@ -1106,7 +1098,7 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         let start = max(0, cursor - ManualEditPlanner.lookBehind)
-        guard let rawSuffix = string(in: context.field, span: .init(location: start, length: cursor - start)) else {
+        guard let rawSuffix = session.string(in: context.field, span: .init(location: start, length: cursor - start)) else {
             automaticStatus = "Редактор не подтвердил чтение диапазона. Операция пропущена."
             lastIssue = automaticStatus
             if !context.access.remote { clearBoundary() }
@@ -1126,7 +1118,7 @@ public final class ManualCorrectionController: ObservableObject {
             spellingBoundary = nil
             if let edit = substitutionPlanner.completedWord(suffix, start: start, cursor: cursor,
                        source: pending.source, undone: protected) {
-                apply(edit, in: context, automatic: true, changeLayout: false, substitution: true)
+                apply(edit, in: context, intent: .substitution)
             }
             return
         }
@@ -1184,13 +1176,14 @@ public final class ManualCorrectionController: ObservableObject {
         if atBoundary && spelling == nil { spellingBoundary = nil }
         if !atBoundary {
             // Revalidate the adjacent evidence as well as the edit itself.
-            guard allowedAutomaticContext(), sameFocus(context, selection: context.selection),
-                  string(in: context.field, span: .init(location: start, length: cursor - start)) == rawSuffix
+            guard allowedAutomaticContext(), session.sameFocus(context, selection: context.selection),
+                  session.string(in: context.field, span: .init(location: start, length: cursor - start)) == rawSuffix
             else { return }
         }
         guard self.editor.language == pending.source else { return }
-        apply(edit, in: context, automatic: true, changeLayout: layout != nil && atBoundary,
-              spelling: spelling != nil, capitalization: caseOnly)
+        let intent: EditIntent = caseOnly ? .capitalization : spelling != nil ? .spelling :
+            (atBoundary ? .layout : .previousLayout)
+        apply(edit, in: context, intent: intent)
     }
 
     private func scheduleEarlyCorrection() {
@@ -1204,12 +1197,12 @@ public final class ManualCorrectionController: ObservableObject {
             try? await Task.sleep(for: .milliseconds(15))
             guard !Task.isCancelled, let self, self.effectiveAutomatic(.early),
                   self.allowedAutomaticContext(), self.editor.language == source,
-                  let current = self.focusedContext(automatic: true, anchorOnly: true), current.pid == pid,
+                  let current = self.session.focusedContext(automatic: true, anchorOnly: true), current.pid == pid,
                   CFEqual(current.field, focus), current.selection.length == 0 || current.access.systemSearch else { return }
             let cursor = current.selection.location
             guard cursor > 0 else { return }
             let start = max(0, cursor - ManualEditPlanner.lookBehind)
-            guard let suffix = self.string(in: current.field, span: .init(location: start, length: cursor - start)),
+            guard let suffix = self.session.string(in: current.field, span: .init(location: start, length: cursor - start)),
                   !current.access.queryOnly || SearchTransaction.accepts(suffix),
                   current.access.layoutOnly || !self.effectiveAutomatic(.substitution) || !self.substitutionPlanner.protectsPartial(suffix),
                   let edit = self.automaticPlanner.partialWord(suffix, start: start, cursor: cursor,
@@ -1219,7 +1212,7 @@ public final class ManualCorrectionController: ObservableObject {
             let correction = current.access.systemSearch && EditorAccess.spotlight(current.bundleID) &&
                 self.effectiveAutomatic(.capitalization) ? self.capitalizationPlanner.queryStart(edit,
                     lexicon: self.userLexicon, exclusions: self.exclusions(in: .english).union(self.exclusions(in: .russian))) : edit
-            self.apply(correction, in: current, automatic: true, early: true)
+            self.apply(correction, in: current, intent: .early)
         }
     }
 
@@ -1260,25 +1253,25 @@ public final class ManualCorrectionController: ObservableObject {
         cancelTranslation()
         clearBoundary()
         clearUndo()
-        guard enabled, appAllows(.manualLayout), let context = focusedContext() else { return reject("Нет доступного безопасного текстового поля.") }
+        guard enabled, appAllows(.manualLayout), let context = session.focusedContext() else { return reject("Нет доступного безопасного текстового поля.") }
         let selection = context.selection
         let edit: ManualEdit?
         if selection.length > 0, selection.length <= ManualEditPlanner.maxSelection,
-           let text = string(in: context.field, span: selection) {
+           let text = session.string(in: context.field, span: selection) {
             edit = planner.selected(text, span: selection)
         } else if selection.length == 0, selection.location > 0 {
             let start = max(0, selection.location - ManualEditPlanner.lookBehind)
             let span = TextSpan(location: start, length: selection.location - start)
-            if let suffix = string(in: context.field, span: span) {
+            if let suffix = session.string(in: context.field, span: span) {
                 edit = planner.preceding(suffix, start: start, cursor: selection.location)
             } else { edit = nil }
         } else { edit = nil }
 
         guard let edit else { return reject("Нечего исправлять или текст не поддерживается.") }
-        apply(edit, in: context, automatic: false)
+        apply(edit, in: context, intent: .manual)
     }
 
-    private func protectedRange(in context: Context) -> TextSpan? {
+    private func protectedRange(in context: EditorContext) -> TextSpan? {
         guard let undoneRange else { return nil }
         let distance = context.selection.location - undoneRange.span.location
         guard undoneRange.expires > Date(), undoneRange.context.pid == context.pid,
@@ -1290,18 +1283,18 @@ public final class ManualCorrectionController: ObservableObject {
         return undoneRange.span
     }
 
-    private func apply(_ edit: ManualEdit, in context: Context, automatic: Bool, changeLayout: Bool = true, spelling: Bool = false, capitalization: Bool = false, substitution: Bool = false, translation: Bool = false, caseChange: Bool = false, early: Bool = false) {
-        let readLimit = translation ? TranslationEditPlanner.maxResult : (caseChange ? CaseEditPlanner.maxResult : ManualEditPlanner.maxSelection)
+    private func apply(_ edit: ManualEdit, in context: EditorContext, intent: EditIntent) {
+        let readLimit = intent.readLimit
         let selection = context.selection
-        let feature: AppFeature? = automatic ? (substitution ? .substitution : capitalization ? .capitalization : spelling ? .spelling : early ? .early : .layout) : nil
-        if let feature {
-            guard effectiveAutomatic(feature), allowedAutomaticContext() else { return }
+        let automatic = intent.feature.automatic
+        if automatic {
+            guard effectiveAutomatic(intent.feature), allowedAutomaticContext() else { return }
         } else {
-            guard appAllows(translation ? .translation : caseChange ? .caseChange : .manualLayout) else { return }
+            guard appAllows(intent.feature) else { return }
         }
         // No change if focus, selection or exact text changed during planning.
-        guard sameFocus(context, selection: selection),
-              string(in: context.field, span: edit.span, limit: readLimit) == edit.original else {
+        guard session.sameFocus(context, selection: selection),
+              session.string(in: context.field, span: edit.span, limit: readLimit) == edit.original else {
             if automatic {
                 lastIssue = "Перед записью изменились поле, выделение или текст"
                 automaticStatus = lastIssue
@@ -1312,15 +1305,14 @@ public final class ManualCorrectionController: ObservableObject {
         let after = selection.length > 0 && !context.access.systemSearch
             ? edit.replacementSpan
             : TextSpan(location: selection.location + edit.replacementSpan.length - edit.span.length, length: 0)
-        let tokenEdit = !translation && !substitution && !caseChange
-        lastWriteStatus = ""
-        let result = replace(in: context, span: edit.span, expected: edit.original,
+        let tokenEdit = intent.tokenEdit
+        let result = executor.replace(in: context, span: edit.span, expected: edit.original,
                              with: edit.replacement, startingSelection: selection, finalSelection: after,
                              tokenEdit: tokenEdit, limit: readLimit)
         guard result == .applied else {
-            if automatic { automaticStatus = lastWriteStatus.isEmpty
+            if automatic { automaticStatus = executor.lastWriteStatus.isEmpty
                 ? "Редактор не подтвердил замену. Режимы сохранены."
-                : lastWriteStatus
+                : executor.lastWriteStatus
                 lastIssue = automaticStatus
             }
             if result == .unsupported || result == .unconfirmed {
@@ -1334,19 +1326,19 @@ public final class ManualCorrectionController: ObservableObject {
             automaticStatus = "Последняя замена подтверждена"
             lastIssue = ""
         }
-        if spelling { spellingStatistics.applied += 1 }
+        if intent == .spelling { spellingStatistics.applied += 1 }
         spellingBoundary = nil
         clearUndo()
         recent = Undo(context: context, edit: edit, expectedSelection: after,
                       expires: Date().addingTimeInterval(10),
-                      sourceChange: changeLayout ? editor.select(edit.target) : nil, automatic: automatic,
-                      learnedLanguage: spelling || capitalization || substitution ? edit.target : edit.target.opposite,
-                      tokenEdit: tokenEdit, learnFromUndo: !context.access.layoutOnly && !capitalization && !substitution && !translation && !caseChange, readLimit: readLimit)
+                      sourceChange: intent.changesLayout ? editor.select(edit.target) : nil, automatic: automatic,
+                      learnedLanguage: intent.learnedLanguage(for: edit),
+                      tokenEdit: tokenEdit, learnFromUndo: !context.access.layoutOnly && intent.learnsOnUndo, readLimit: readLimit)
         expiry = Task { [weak self] in
             try? await Task.sleep(for: .seconds(10))
             if !Task.isCancelled { self?.clearUndo() }
         }
-        message = caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
+        message = intent == .caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : intent == .translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
             ? "Автоматически исправлено слово. Отмена: \(shortcutText(.undo)) (10 секунд)."
             : "Раскладка текста исправлена. Отмена: \(shortcutText(.undo)) (10 секунд)."
         if automatic {
@@ -1364,11 +1356,11 @@ public final class ManualCorrectionController: ObservableObject {
             clearUndo(); return reject("Нет недавнего исправления.")
         }
         clearUndo()
-        guard sameFocus(record.context, selection: record.expectedSelection),
-              string(in: record.context.field, span: record.edit.replacementSpan, limit: record.readLimit) == record.edit.replacement else {
+        guard session.sameFocus(record.context, selection: record.expectedSelection),
+              session.string(in: record.context.field, span: record.edit.replacementSpan, limit: record.readLimit) == record.edit.replacement else {
             return reject("Текст или позиция изменились. Отмена недоступна.")
         }
-        let result = replace(in: record.context, span: record.edit.replacementSpan,
+        let result = executor.replace(in: record.context, span: record.edit.replacementSpan,
                              expected: record.edit.replacement, with: record.edit.original,
                              startingSelection: record.expectedSelection, finalSelection: record.context.selection,
                              tokenEdit: record.tokenEdit, limit: record.readLimit)
@@ -1376,8 +1368,8 @@ public final class ManualCorrectionController: ObservableObject {
             return reject("Не удалось безопасно отменить исправление.")
         }
         if let change = record.sourceChange { editor.restore(change) }
-        if record.automatic, sameField(record.context),
-           string(in: record.context.field, span: record.edit.span) == record.edit.original {
+        if record.automatic, session.sameField(record.context),
+           session.string(in: record.context.field, span: record.edit.span) == record.edit.original {
             undoneRange = (record.context, record.edit.span, Date().addingTimeInterval(10))
             if record.learnFromUndo {
                 learned.record(original: record.edit.original, source: record.learnedLanguage)
@@ -1414,23 +1406,23 @@ public final class ManualCorrectionController: ObservableObject {
         guard !IsSecureEventInputEnabled() else { browserTestStatus = "Тест: Secure Input активен."; return }
         let systemReport = (editor as? MacEditorEnvironment)?.systemFocusReport() ?? ""
         guard let app = editor.front, app.pid != ProcessInfo.processInfo.processIdentifier,
-              appPolicy.permitsAny(in: app.bundle) else { browserTestStatus = "Тест фокуса:\n" + systemReport; return }
+              session.appPolicy.permitsAny(in: app.bundle) else { browserTestStatus = "Тест фокуса:\n" + systemReport; return }
         let bundle = app.bundle
         let browserIsFront = EditorAccess.nativeBrowser(bundle)
         guard let field = editor.focused(app.pid, timeout: 0.15) else {
             browserTestStatus = "Тест: поле не найдено (\(bundle)).\n" + systemReport; return
         }
-        let position = range(on: field)
-        let count = characterCount(on: field)
+        let position = session.range(on: field)
+        let count = session.characterCount(on: field)
         let length = position.map { "\($0.location):\($0.length)" } ?? "?"
-        let report = AccessibleEditor.report(field, bundleID: bundle, compatibility: appPolicy.compatibility(in: bundle))
+        let report = AccessibleEditor.report(field, bundleID: bundle, compatibility: session.appPolicy.compatibility(in: bundle))
             + "; caret=\(length), count=\(count.map(String.init) ?? "?")"
         guard browserIsFront else { browserTestStatus = "Тест (только возможности): " + report + "\n" + systemReport; return }
-        guard let context = focusedContext(automatic: true), CFEqual(context.field, field),
+        guard let context = session.focusedContext(automatic: true), CFEqual(context.field, field),
               context.access.browserSearch else { browserTestStatus = "Тест: " + report; return }
         guard context.selection.length == 0, context.selection.location == 5,
-              characterCount(on: field) == 5,
-              let query = string(in: field, span: .init(location: 0, length: 5)),
+              session.characterCount(on: field) == 5,
+              let query = session.string(in: field, span: .init(location: 0, length: 5)),
               query == "туув " || query == "туув\u{00a0}" else {
             browserTestStatus = "Тест: " + report + "; ожидается ровно «туув » и курсор в конце."; return
         }
@@ -1438,413 +1430,9 @@ public final class ManualCorrectionController: ObservableObject {
             lexicon: userLexicon, exclusions: exclusions(in: .russian)), edit.replacement == "need" else {
             browserTestStatus = "Тест: планировщик не предложил need."; return
         }
-        let outcome = replace(in: context, span: edit.span, expected: edit.original, with: edit.replacement,
+        let outcome = executor.replace(in: context, span: edit.span, expected: edit.original, with: edit.replacement,
             startingSelection: context.selection, finalSelection: context.selection, tokenEdit: true, limit: 80)
         browserTestStatus = "Тест: " + report + "; " + (outcome == .applied ? "замена подтверждена." : "замена не подтверждена.")
     }
 
-    private func focusedContext(automatic: Bool = false, anchorOnly: Bool = false) -> Context? {
-        guard !isPaused, editor.trusted, !editor.secure, let app = editor.front,
-              app.pid != ProcessInfo.processInfo.processIdentifier, appPolicy.permitsAny(in: app.bundle),
-              !automatic || allowedAutomaticContext() else { return nil }
-        let bundle = app.bundle
-        guard let field = editor.focused(app.pid, timeout: automatic ? 0.04 : 0.15),
-              let access = editor.access(field, bundleID: bundle, automatic: automatic,
-                    compatibility: appPolicy.compatibility(in: bundle)),
-              let selection = range(on: field), !editor.secure else { return nil }
-        if access.queryOnly {
-            guard effectiveAutomatic(.layout) || (access.systemSearch && EditorAccess.spotlight(bundle) && effectiveAutomatic(.capitalization)),
-                  (0...SearchTransaction.limit).contains(selection.location),
-                  selection.length <= SearchTransaction.limit - selection.location else { return nil }
-            // Omniboxes and search boxes select completion text as the user
-            // types. Capture its start on the physical Space, but never
-            // edit while a nonempty selection remains. The ordinary Space
-            // must first replace the selected completion in the editor.
-            if anchorOnly {
-                if selection.length > 0 {
-                    guard characterCount(on: field) == selection.location + selection.length else { return nil }
-                }
-            } else {
-                guard selection.length == 0, characterCount(on: field) == selection.location else { return nil }
-            }
-        }
-        return Context(pid: app.pid, bundleID: bundle, automatic: automatic,
-                       field: field, access: access, selection: selection)
-    }
-
-    private func sameField(_ context: Context) -> Bool {
-        guard let current = focusedContext(automatic: context.automatic) else { return false }
-        return current.pid == context.pid && current.bundleID == context.bundleID && current.access == context.access && CFEqual(current.field, context.field)
-    }
-
-    private func sameFocus(_ context: Context, selection: TextSpan) -> Bool {
-        guard let current = focusedContext(automatic: context.automatic, anchorOnly: context.access.systemSearch && selection.length > 0) else { return false }
-        return current.pid == context.pid && current.bundleID == context.bundleID && current.access == context.access && CFEqual(current.field, context.field) && current.selection == selection
-    }
-
-    private func sameApplication(_ context: Context) -> Bool {
-        guard editor.trusted, !editor.secure, let app = editor.front else { return false }
-        return app.pid == context.pid && app.bundle == context.bundleID
-    }
-
-    private func sameFocusedElement(_ context: Context) -> Bool {
-        guard sameApplication(context),
-              let element = editor.focused(context.pid, timeout: 0.04) else { return false }
-        return CFEqual(element, context.field)
-    }
-
-    private func characterCount(on field: AXUIElement) -> Int? {
-        guard !editor.secure else { return nil }
-        if let n = (copy(kAXNumberOfCharactersAttribute, from: field) as? NSNumber)?.intValue { return n }
-        // A confirmed native system query/name may expose its value but not
-        // AXNumberOfCharacters. Never request it from an unverified control.
-        guard let app = editor.front, EditorAccess.spotlight(app.bundle) || EditorAccess.finder(app.bundle),
-              let current = editor.focused(app.pid, timeout: 0.04), CFEqual(current, field),
-              let access = editor.access(field, bundleID: app.bundle, automatic: true,
-                  compatibility: appPolicy.compatibility(in: app.bundle)),
-              access.systemSearch || access.systemFilename,
-              let value = copy(kAXValueAttribute, from: field) as? String, !editor.secure,
-              value.utf16.count <= ManualEditPlanner.lookBehind else { return nil }
-        return value.utf16.count
-    }
-
-    private func replace(in context: Context, span: TextSpan, expected: String, with text: String,
-                         startingSelection: TextSpan, finalSelection: TextSpan,
-                         tokenEdit: Bool, limit: Int) -> SelectionTransaction.Outcome {
-        // Remote accessibility trees may acknowledge an edit before updating.
-        // Wait only on a stale observation. Never send the replacement twice.
-        // The original 55 ms included all synchronous AX metadata reads:
-        // slow web renderers could exhaust it before the actual write.
-        // Each phase has its own bounded five observations in the core.
-        let started = ProcessInfo.processInfo.systemUptime
-        func quiet() -> Bool {
-            guard context.access.remote || context.access.plainValue || context.access.verifiedKeyboardSuffix || context.access.systemFilename else { return true }
-            return editor.quiet(since: started)
-        }
-        let webQuery = context.access.inWebArea && context.access.canWriteQuery
-        let deadline = Date().addingTimeInterval(context.access.verifiedKeyboardSuffix || context.access.plainValue || webQuery ? 0.45 : 0.175)
-        let settle: ((Int) -> Bool)? = context.access.delayed ? { milliseconds in
-            guard self.sameApplication(context), Date() < deadline else { return false }
-            Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
-            return self.sameApplication(context) && Date() < deadline
-        } : nil
-        let search = context.access.canWriteQuery
-        if context.access.systemSearch && context.automatic && tokenEdit && startingSelection.length > 0,
-           let settle {
-            var issued = false
-            let outcome = SearchTransaction.completePrefix(original: expected, replacement: text,
-                selection: startingSelection, editSpan: span,
-                focused: { self.sameFocusedElement(context) && self.editor.pointerQuiet(since: started) },
-                count: { self.characterCount(on: context.field) }, selected: { self.range(on: context.field) },
-                text: { self.string(in: context.field, span: $0, limit: SearchTransaction.limit) },
-                write: { value in
-                    guard quiet(), self.sameFocus(context, selection: startingSelection), quiet() else { return }
-                    issued = true
-                    _ = self.editor.write(kAXValueAttribute, on: context.field, value: value as CFString)
-                }, collapse: { caret in
-                    guard issued, quiet(), self.sameFocusedElement(context), quiet() else { return }
-                    _ = self.setRange(caret, on: context.field)
-                }, settle: settle)
-            return issued ? outcome : .unchanged
-        }
-        let plain = context.access.plainValue && startingSelection.location <= ManualEditPlanner.lookBehind
-        if context.automatic, tokenEdit, search || plain, startingSelection.length == 0,
-           span.length == expected.utf16.count, let settle {
-            let maximum = search ? SearchTransaction.limit : ManualEditPlanner.lookBehind
-            // No range selection and no keystrokes. If any observation changes,
-            // abandon the operation, including when the renderer is still busy.
-            var issued = false
-            let result = SearchTransaction.run(original: expected, replacement: text, caret: startingSelection,
-                editSpan: span, field: search ? .search : .plain, repairStartReset: webQuery || context.access.systemSearch,
-                focused: { self.sameFocusedElement(context) },
-                count: { self.characterCount(on: context.field) },
-                selection: { self.range(on: context.field) },
-                text: { self.string(in: context.field, span: $0, limit: maximum) },
-                write: { value in
-                    guard self.sameFocus(context, selection: startingSelection),
-                          let before = self.string(in: context.field, span: .init(location: 0, length: startingSelection.location),
-                                                  limit: maximum),
-                          (before as NSString).replacingCharacters(in: NSRange(location: span.location, length: span.length), with: text) == value,
-                          (before as NSString).substring(with: NSRange(location: span.location, length: span.length)) == expected,
-                          self.sameFocusedElement(context),
-                          self.range(on: context.field) == startingSelection,
-                          self.characterCount(on: context.field) == startingSelection.location,
-                          quiet() else { return }
-                    issued = true
-                    _ = self.editor.write(kAXValueAttribute, on: context.field, value: value as CFString)
-                }, collapse: { caret in
-                    // No second text write, no simulated keystroke. Restore
-                    // only if focus and the absence of user input are still confirmed.
-                    guard issued, quiet(), self.sameFocusedElement(context), quiet() else { return }
-                    _ = self.setRange(caret, on: context.field)
-                }, settle: settle)
-            if result != .applied || !issued {
-                lastWriteStatus = issued ? "Редактор не подтвердил текст и курсор после обновления." :
-                    "Поле или курсор изменились до записи. Операция пропущена."
-            }
-            return issued ? result : .unchanged
-        }
-        // A remote editor may advertise AXSelectedText and reject the setter.
-        // Use the ordinary *keyboard* selection of a verified suffix in that
-        // case, with independent count/caret/context checks before delivery.
-        // Do not retype over an AX selection, or fall back after an uncertain write.
-        if context.automatic, tokenEdit, context.access.verifiedKeyboardSuffix,
-           editor.keyboardEditingAvailable, let settle {
-            var ownedSpan = span
-            var old = expected
-            var new = text
-            if let boundary = SelectionTransaction.includingBoundary(span: span, original: expected,
-                replacement: text, caret: startingSelection, limit: 40,
-                read: { self.string(in: context.field, span: $0, limit: 40) }) {
-                ownedSpan = boundary.span; old = boundary.original; new = boundary.replacement
-            }
-            if VerifiedKeyboardSuffix.eligible(old: old, new: new, span: ownedSpan, caret: startingSelection),
-               finalSelection == TextSpan(location: ownedSpan.location + new.utf16.count, length: 0) {
-                var stage = VerifiedKeyboardSuffix.Stage.initial
-                let result = VerifiedKeyboardSuffix.run(old: old, new: new, span: ownedSpan,
-                    caret: startingSelection, focused: { self.sameFocusedElement(context) && self.editor.pointerQuiet(since: started) },
-                    count: { self.characterCount(on: context.field) }, selection: { self.range(on: context.field) },
-                    read: { self.string(in: context.field, span: $0, limit: 64) },
-                    select: { quiet() && self.editor.keyboardSelectSuffix(ownedSpan.length, pid: context.pid) },
-                    replace: { self.editor.keyboardReplaceSelection(new, pid: context.pid) },
-                    collapse: { self.editor.keyboardCollapseRight(pid: context.pid) }, settle: settle, trace: { stage = $0 })
-                if result != .applied {
-                    lastWriteStatus = switch stage {
-                    case .initial: "Клавиатурный маршрут: курсор или длина поля не подтверждены"
-                    case .text: "Клавиатурный маршрут: исходный текст не подтверждён"
-                    case .selecting: "Клавиатурный маршрут: ввод изменился до выделения"
-                    case .selectionRejected: "Клавиатурный маршрут: редактор не подтвердил выделение"
-                    case .writing, .writeRejected: "Клавиатурный маршрут: редактор не подтвердил посимвольную запись"
-                    case .confirmed: "Клавиатурный маршрут: каретка не подтверждена"
-                    }
-                }
-                return result
-            }
-        }
-        // Never create a temporary word selection during live search typing.
-        if context.automatic && context.access.browserSearch {
-            lastWriteStatus = "Редактор не поддерживает безопасную запись поискового запроса."
-            return .unsupported
-        }
-        let preferred = routePreference.flatMap {
-            $0.pid == context.pid && CFEqual($0.field, context.field) ? $0.route : nil
-        }
-        let canPost = !context.access.remote && editor is MacEditorEnvironment && CGPreflightPostEventAccess()
-        guard let route = context.access.write(original: expected, replacement: text, tokenEdit: tokenEdit,
-                    preferred: preferred, canPostUnicode: canPost) else {
-            lastWriteStatus = "Нет поддерживаемого способа записи. Режимы сохранены."
-            return .unsupported
-        }
-        var ownedSpan = span
-        var ownedOriginal = expected
-        var ownedReplacement = text
-        // The delimiter was already typed by the user. For a boundary edit
-        // include that exact delimiter in the single replacement, for both
-        // supported routes and all editors. This naturally preserves the caret.
-        if tokenEdit, let boundary = SelectionTransaction.includingBoundary(
-            span: span, original: expected, replacement: text, caret: startingSelection,
-            limit: limit, read: { self.string(in: context.field, span: $0, limit: limit) }) {
-            ownedSpan = boundary.span
-            ownedOriginal = boundary.original
-            ownedReplacement = boundary.replacement
-        } else if !context.automatic, route == .selection, context.bundleID == "com.openai.codex", startingSelection.length == 0,
-           startingSelection.location >= span.location + span.length,
-           startingSelection.location - span.location <= ManualEditPlanner.lookBehind {
-            let suffixSpan = TextSpan(location: span.location, length: startingSelection.location - span.location)
-            if let suffix = string(in: context.field, span: suffixSpan, limit: limit),
-               suffix.hasPrefix(expected) {
-                let tail = String(suffix.dropFirst(expected.count))
-                if (text + tail).utf16.count <= limit {
-                    ownedSpan = suffixSpan
-                    ownedOriginal = suffix
-                    ownedReplacement = text + tail
-                }
-            }
-        }
-        let strict = context.access.remote || context.access.systemFilename
-        let count = strict ? characterCount(on: context.field) : nil
-        if strict {
-            // Finder leaves the filename extension to the right of the
-            // caret. Validate the complete field length, but replace only
-            // the already verified selected range in its editable name.
-            guard let count, !context.automatic || count == startingSelection.location ||
-                  (context.access.systemFilename && startingSelection.length == 0 && count >= startingSelection.location) else {
-                lastWriteStatus = "Длина поля AX не подтверждена или курсор не в конце"
-                return .unsupported
-            }
-        }
-        var stage: SelectionTransaction.Stage?
-        var dispatch: AXError?
-        let outcome = SelectionTransaction.run(originalSelection: startingSelection, editSpan: ownedSpan,
-            original: ownedOriginal, replacement: ownedReplacement, finalSelection: finalSelection,
-            focused: { self.sameFocusedElement(context) },
-            sameApplication: { self.sameApplication(context) },
-            selection: { self.range(on: context.field) },
-            text: { self.string(in: context.field, span: $0, limit: limit) },
-            select: { range in
-                guard self.sameFocusedElement(context) else { return false }
-                if strict && !quiet() {
-                    // A fast next key can arrive after selection. Never write
-                    // then. Release only our unchanged, still-owned selection.
-                    guard range == startingSelection, range.length == 0,
-                          self.editor.pointerQuiet(since: started),
-                          self.sameFocus(context, selection: ownedSpan),
-                          self.characterCount(on: context.field) == count,
-                          self.string(in: context.field, span: ownedSpan, limit: limit) == ownedOriginal,
-                          self.copy(kAXSelectedTextAttribute, from: context.field) as? String == ownedOriginal,
-                          self.range(on: context.field) == ownedSpan,
-                          self.sameFocusedElement(context) else { return false }
-                }
-                return self.setRange(range, on: context.field)
-            },
-            replace: { value in
-                // Re-evaluate the protection flags, not just the AX object identity.
-                guard self.sameFocus(context, selection: ownedSpan),
-                      self.string(in: context.field, span: ownedSpan, limit: limit) == ownedOriginal else { return false }
-                switch route {
-                case .selection:
-                    guard self.sameFocusedElement(context) else { return false }
-                    if strict {
-                        guard self.characterCount(on: context.field) == count,
-                              self.range(on: context.field) == ownedSpan,
-                              self.copy(kAXSelectedTextAttribute, from: context.field) as? String == ownedOriginal,
-                              self.sameFocusedElement(context), quiet() else { return false }
-                    }
-                    dispatch = self.editor.write(kAXSelectedTextAttribute, on: context.field, value: value as CFString)
-                    return dispatch == .success
-                case .unicode:
-                    guard self.insertToken(value, into: context, selected: ownedSpan) else { return false }
-                    dispatch = .success
-                    return true
-                }
-            },
-            settle: settle, trace: { stage = $0 },
-            documentLength: count,
-            currentLength: { self.characterCount(on: context.field) },
-            selectedText: {
-                guard self.sameFocusedElement(context), self.range(on: context.field) == ownedSpan else { return nil }
-                return self.copy(kAXSelectedTextAttribute, from: context.field) as? String
-            }, mayHaveWritten: {
-                dispatch != nil && dispatch != .attributeUnsupported && dispatch != .notImplemented
-            })
-        // A verified unchanged field and restored caret permit the other route
-        // on a later word, never a second write on this operation.
-        if !strict && dispatch != nil && stage == .writeRejectedRestored {
-            let alternative: EditorAccess.Write = route == .selection ? .unicode : .selection
-            if context.access.write(original: expected, replacement: text, tokenEdit: tokenEdit,
-                    preferred: alternative, canPostUnicode: canPost) == alternative {
-                routePreference = (context.pid, context.field, alternative)
-                lastWriteStatus = "Редактор отклонил запись; следующий ввод другим способом."
-            }
-        } else if !strict && outcome == .applied {
-            routePreference = (context.pid, context.field, route)
-        }
-        if lastWriteStatus.isEmpty && outcome != .applied {
-            switch stage {
-            case .selectionUnconfirmed: lastWriteStatus = "Редактор не подтвердил выделение. Режимы сохранены."
-            case .prewriteMismatch, .initialMismatch: lastWriteStatus = "Позиция изменилась до записи. Операция пропущена."
-            case .caretUnconfirmed: lastWriteStatus = "Запись произошла; позиция курсора не подтверждена."
-            case .writeRejectedRestored:
-                if dispatch == nil {
-                    lastWriteStatus = "Запись отменена до вызова AX. Курсор восстановлен."
-                } else if dispatch == .success {
-                    lastWriteStatus = "Редактор принял команду, текст не изменился. Курсор восстановлен."
-                } else {
-                    lastWriteStatus = "Редактор вернул ошибку AX. Курсор восстановлен."
-                }
-            default: lastWriteStatus = "Редактор не подтвердил запись. Режимы сохранены."
-            }
-        }
-        return outcome
-    }
-
-    private func copy(_ attribute: String, from element: AXUIElement) -> CFTypeRef? {
-        editor.attribute(attribute, on: element)
-    }
-
-    /// One PID-targeted Unicode insertion over an already verified selection.
-    /// No pasteboard, deletion sequence, global post or permission prompt.
-    private func insertToken(_ text: String, into context: Context, selected: TextSpan) -> Bool {
-        guard !context.access.remote, selected.length > 0, let source = CGEventSource(stateID: .privateState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return false }
-        let units = Array(text.utf16)
-        for event in [down, up] {
-            event.flags = []
-            event.setIntegerValueField(.eventSourceUserData, value: WordBoundaryMonitor.ownEvent)
-            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
-        }
-        guard sameFocusedElement(context), range(on: context.field) == selected,
-              sameApplication(context) else { return false }
-        down.postToPid(context.pid)
-        up.postToPid(context.pid)
-        return true
-    }
-
-    private func range(on element: AXUIElement) -> TextSpan? {
-        guard let data = copy(kAXSelectedTextRangeAttribute, from: element),
-              CFGetTypeID(data) == AXValueGetTypeID() else { return nil }
-        var result = CFRange()
-        let value = data as! AXValue
-        guard AXValueGetType(value) == .cfRange, AXValueGetValue(value, .cfRange, &result),
-              result.location >= 0, result.length >= 0, result.location <= Int.max - result.length else { return nil }
-        return TextSpan(location: result.location, length: result.length)
-    }
-
-    private func axRange(_ span: TextSpan) -> AXValue? {
-        var value = CFRange(location: span.location, length: span.length)
-        return AXValueCreate(.cfRange, &value)
-    }
-
-    private func setRange(_ span: TextSpan, on element: AXUIElement) -> Bool {
-        guard let value = axRange(span) else { return false }
-        return editor.write(kAXSelectedTextRangeAttribute, on: element, value: value) == .success
-    }
-
-    private func systemQueryAllowsRange(_ query: String, span: TextSpan, field: AXUIElement) -> Bool {
-        guard let selection = range(on: field), selection.location <= query.utf16.count,
-              selection.length == query.utf16.count - selection.location,
-              span.location >= 0, span.length <= selection.location - span.location else { return false }
-        // Exclude the selected suggestion; it may be a path or a filename.
-        return SearchTransaction.accepts((query as NSString).substring(to: selection.location))
-    }
-
-    private func string(in element: AXUIElement, span: TextSpan, limit: Int = ManualEditPlanner.maxSelection) -> String? {
-        guard !editor.secure, let value = axRange(span) else { return nil }
-        var unsupported = false
-        func parameterized(_ attribute: String) -> CFTypeRef? {
-            var response: CFTypeRef?
-            guard !editor.secure else { return nil }
-            switch editor.read(attribute, on: element, range: value, result: &response) {
-            case .success: return response
-            case .parameterizedAttributeUnsupported, .attributeUnsupported, .notImplemented, .noValue:
-                unsupported = true
-                return nil
-            default: return nil
-            }
-        }
-        let ranged = EditorAccess.read(span, limit: limit, plain: {
-            parameterized(kAXStringForRangeParameterizedAttribute) as? String
-        }, attributed: {
-            guard unsupported else { return nil }
-            return (parameterized(kAXAttributedStringForRangeParameterizedAttribute) as? NSAttributedString)?.string
-        })
-        if let ranged { return ranged }
-        guard unsupported, span.length > 0, span.location >= 0,
-              let bundle = editor.front?.bundle,
-              let access = editor.access(element, bundleID: bundle, automatic: true,
-                    compatibility: appPolicy.compatibility(in: bundle)),
-              access.browserSearch || access.plainValue || access.verifiedKeyboardSuffix || access.systemFilename,
-              let count = characterCount(on: element),
-              (1...(access.browserSearch ? SearchTransaction.limit : ManualEditPlanner.lookBehind)).contains(count),
-              span.location <= count - span.length,
-              let query = copy(kAXValueAttribute, from: element) as? String,
-              query.utf16.count == count,
-              access.systemSearch ? systemQueryAllowsRange(query, span: span, field: element) : access.browserSearch ? SearchTransaction.accepts(query) : query.unicodeScalars.allSatisfy({
-                  (65...90).contains($0.value) || (97...122).contains($0.value) ||
-                  (1040...1103).contains($0.value) || $0 == "ё" || $0 == "Ё" ||
-                  " \u{00a0}.,!?;:'-".unicodeScalars.contains($0)
-              }), !editor.secure else { return nil }
-        return (query as NSString).substring(with: NSRange(location: span.location, length: span.length))
-    }
 }
