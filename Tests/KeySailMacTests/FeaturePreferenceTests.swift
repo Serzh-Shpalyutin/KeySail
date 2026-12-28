@@ -50,4 +50,25 @@ struct FeaturePreferenceTests {
             #expect(!restored.saved!.contains(.spelling))
         }
     }
+
+    @Test func missingPermissionRestorationAndTeardownDoNotChangePreferences() {
+        withDefaults { defaults in
+            let state = FeatureState(defaults: defaults)
+            let prefs = FeaturePreferences(defaults: defaults)
+            state.restore(trusted: false, paused: false) { _ in Issue.record("Access missing") }
+            #expect(prefs.saved == nil)
+            state.restore(trusted: true, paused: false) { desired in
+                #expect(desired == FeaturePreferences.initial)
+                state.record(.layout, enabled: false)
+                state.restore(trusted: true, paused: false) { _ in Issue.record("Recursive activation") }
+            }
+            state.suspending = true
+            state.record(.manualLayout, enabled: false)
+            state.suspending = false
+            state.pause(until: Date().addingTimeInterval(60), runtime: [], alreadyPaused: false)
+            state.restore(trusted: true, paused: true) { _ in Issue.record("Paused") }
+            let previous = state.resume()
+            #expect(previous == FeaturePreferences.initial && prefs.saved == previous)
+        }
+    }
 }

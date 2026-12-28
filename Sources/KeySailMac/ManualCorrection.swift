@@ -57,10 +57,6 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var spellingMessage = ""
     @Published public private(set) var pausedUntil: Date?
     public var isPaused: Bool { pausedUntil != nil }
-    private let pausePreferences = PausePreferences()
-    private var pauseTask: Task<Void, Never>?
-    private var pausedSelection: Set<AppFeature> = []
-
     @Published public private(set) var soundEnabled = true
     public var soundAvailable: Bool { correctionFeedback?.available == true }
     private let feedbackPreferences = FeedbackPreferences()
@@ -87,12 +83,7 @@ public final class ManualCorrectionController: ObservableObject {
     private var translationGeneration = UUID()
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
-    private let spellingPreferences = SpellingPreferences()
-    private let featurePreferences = FeaturePreferences()
-    // Isolated fixture controllers never modify the application's preferences.
-    private var persistFeaturePreferences = false
-    private var restoringFeatures = false
-    private var suspendingFeatures = false
+    private let state: FeatureState
     private let substitutionStore = TextSubstitutionStore()
     private var boundaryEnabled: Bool { automaticEnabled || spellingEnabled || capitalizationEnabled || substitutionEnabled }
     private let learned = LearnedExceptions()
@@ -104,8 +95,9 @@ public final class ManualCorrectionController: ObservableObject {
     private lazy var executor = EditExecutor(session: session)
 
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
-         onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
+         defaults: UserDefaults? = nil, onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
+        state = FeatureState(defaults: defaults)
         successfulFeedback = onSuccessfulEdit
         self.model = model
         frequencyModelAvailable = model != nil
@@ -120,8 +112,7 @@ public final class ManualCorrectionController: ObservableObject {
     public convenience init() {
         let url = Bundle.main.url(forResource: "LanguageModel", withExtension: "json")
         let model = url.flatMap { try? FrequencyLanguageModel(contentsOf: $0) }
-        self.init(editor: MacEditorEnvironment(), model: model, features: [])
-        persistFeaturePreferences = true
+        self.init(editor: MacEditorEnvironment(), model: model, features: [], defaults: .standard)
         soundEnabled = feedbackPreferences.enabled
         let feedback = CorrectionFeedback()
         correctionFeedback = feedback
@@ -132,8 +123,7 @@ public final class ManualCorrectionController: ObservableObject {
         refreshSubstitutions()
         refreshAppPolicy()
         shortcutBindings = shortcutStore.bindings
-        if let deadline = pausePreferences.deadline() {
-            pausedSelection = featurePreferences.saved ?? []
+        if let deadline = state.savedDeadline() {
             pausedUntil = deadline
             schedulePauseExpiry()
         }
@@ -236,10 +226,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setSoundEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         soundEnabled = value
         wordFeedback.reset()
-        if persistFeaturePreferences { feedbackPreferences.enabled = value }
+        if state.persistent { feedbackPreferences.enabled = value }
         if !value { correctionFeedback?.stop() }
     }
 
@@ -259,7 +249,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setLearningEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         learned.enabled = value
         learningEnabled = value
     }
@@ -270,10 +260,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setEarlyEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             earlyEnabled = false; coordinator.cancelEarly()
-            recordFeature(.early, enabled: false)
+            state.record(.early, enabled: false)
             return
         }
         guard automaticEnabled, frequencyModelAvailable else {
@@ -281,7 +271,7 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         earlyEnabled = true
-        recordFeature(.early, enabled: true)
+        state.record(.early, enabled: true)
     }
 
     private var runtimeSelection: Set<AppFeature> {
@@ -299,7 +289,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     /// Checkmarks continue to display the user's choices while input is paused.
     public func featureSelected(_ feature: AppFeature) -> Bool {
-        (isPaused ? pausedSelection : runtimeSelection).contains(feature)
+        (isPaused ? state.pausedSelection : runtimeSelection).contains(feature)
     }
 
     public func pauseFunctions(for period: PausePeriod) {
@@ -308,11 +298,8 @@ public final class ManualCorrectionController: ObservableObject {
 
     func pauseFunctions(until deadline: Date) {
         guard deadline > Date() else { return }
-        if !isPaused {
-            pausedSelection = persistFeaturePreferences ? (featurePreferences.saved ?? runtimeSelection) : runtimeSelection
-        }
+        state.pause(until: deadline, runtime: runtimeSelection, alreadyPaused: isPaused)
         pausedUntil = deadline
-        if persistFeaturePreferences { pausePreferences.save(deadline) }
         // Unlike the manual master toggle, runtime cleanup never writes the
         // user's feature selection. Release the chords and stop both global
         // observers so no key is consumed, read or changed during the pause.
@@ -326,12 +313,9 @@ public final class ManualCorrectionController: ObservableObject {
 
     public func resumeFunctions() {
         guard isPaused else { return }
-        pauseTask?.cancel(); pauseTask = nil
-        let previous = pausedSelection
-        pausedSelection = []
+        let previous = state.resume()
         pausedUntil = nil
-        if persistFeaturePreferences {
-            pausePreferences.save(nil)
+        if state.persistent {
             refreshPermission()
         } else {
             // Isolated fixture controller: no registration or system requests.
@@ -348,15 +332,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     private func schedulePauseExpiry() {
-        pauseTask?.cancel()
         guard let deadline = pausedUntil else { return }
-        // Check the wall-clock deadline, including after sleep or clock changes.
-        pauseTask = Task { [weak self] in
-            let seconds = max(0, min(60, deadline.timeIntervalSinceNow))
-            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
-            guard !Task.isCancelled, let self, self.pausedUntil == deadline else { return }
-            if let date = self.pausedUntil, date <= Date() { self.resumeFunctions() }
-            else { self.schedulePauseExpiry() }
+        state.schedule(until: deadline) { [weak self] in
+            guard self?.pausedUntil == deadline else { return }
+            self?.resumeFunctions()
         }
     }
 
@@ -379,19 +358,11 @@ public final class ManualCorrectionController: ObservableObject {
         }
     }
 
-    private func recordFeature(_ feature: AppFeature, enabled: Bool) {
-        guard persistFeaturePreferences, !restoringFeatures, !suspendingFeatures else { return }
-        featurePreferences.set(feature, enabled: enabled)
+    private func restorePreferredFeatures() {
+        state.restore(trusted: trusted, paused: isPaused, activate: activate)
     }
 
-    /// Restore the user's desired settings only after permission exists.
-    /// Registration failures never overwrite the requested settings; a later
-    /// status refresh/launch can retry the missing modes.
-    private func restorePreferredFeatures() {
-        guard !isPaused, persistFeaturePreferences, trusted, !restoringFeatures, !suspendingFeatures else { return }
-        restoringFeatures = true
-        defer { restoringFeatures = false }
-        let desired = featurePreferences.initialize(legacySpelling: spellingPreferences.explicitEnabled)
+    private func activate(_ desired: Set<AppFeature>) {
         if desired.contains(.manualLayout), !enabled { setEnabled(true) }
         guard enabled else { return }
         if desired.contains(.layout), !automaticEnabled { setAutomaticEnabled(true) }
@@ -496,11 +467,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
-            spellingPreferences.enabled = false
             disable()
-            recordFeature(.manualLayout, enabled: false)
+            state.record(.manualLayout, enabled: false)
             return
         }
         guard !enabled else { return }
@@ -539,7 +509,7 @@ public final class ManualCorrectionController: ObservableObject {
                 }
             }
             enabled = true
-            recordFeature(.manualLayout, enabled: true)
+            state.record(.manualLayout, enabled: true)
             message = "\(shortcutText(.convert)) — исправить, \(shortcutText(.undo)) — отменить."
         } catch {
             hotKeys = nil
@@ -548,11 +518,11 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setCaseEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             try? hotKeys?.set(.changeCase, chord: nil)
             caseEnabled = false
-            recordFeature(.caseChange, enabled: false)
+            state.record(.caseChange, enabled: false)
             caseMessage = ""
             return
         }
@@ -562,7 +532,7 @@ public final class ManualCorrectionController: ObservableObject {
         do {
             try hotKeys.set(.changeCase, chord: shortcutBindings[.changeCase])
             caseEnabled = true
-            recordFeature(.caseChange, enabled: true)
+            state.record(.caseChange, enabled: true)
             caseMessage = ""
         } catch { caseMessage = "Сочетание \(shortcutText(.changeCase)) занято." }
     }
@@ -594,12 +564,12 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setTranslationEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             cancelTranslation()
             try? hotKeys?.set(.translate, chord: nil)
             translationEnabled = false
-            recordFeature(.translation, enabled: false)
+            state.record(.translation, enabled: false)
             return
         }
         guard translationSupportedOS, !translationEnabled else { return }
@@ -608,7 +578,7 @@ public final class ManualCorrectionController: ObservableObject {
         do {
             try hotKeys.set(.translate, chord: shortcutBindings[.translate])
             translationEnabled = true
-            recordFeature(.translation, enabled: true)
+            state.record(.translation, enabled: true)
         } catch { translationMessage = "Сочетание \(shortcutText(.translate)) занято." }
     }
 
@@ -665,10 +635,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setAutomaticEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             stopAutomatic()
-            recordFeature(.layout, enabled: false)
+            state.record(.layout, enabled: false)
             return
         }
         guard !automaticEnabled else { return }
@@ -677,7 +647,7 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         automaticEnabled = true
-        recordFeature(.layout, enabled: true)
+        state.record(.layout, enabled: true)
         automaticMessage = "Активен в совместимых приложениях."
     }
 
@@ -701,11 +671,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setSpellingEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
-            spellingPreferences.enabled = false
             spellingEnabled = false
-            recordFeature(.spelling, enabled: false)
+            state.record(.spelling, enabled: false)
             spellingMessage = ""
             if !boundaryEnabled { stopBoundaryMonitor() }
             else { coordinator.clearBoundary() }
@@ -716,17 +685,16 @@ public final class ManualCorrectionController: ObservableObject {
             spellingMessage = "Нужны разрешение, горячие клавиши и языковая модель."
             return
         }
-        spellingPreferences.enabled = true
         spellingEnabled = true
-        recordFeature(.spelling, enabled: true)
+        state.record(.spelling, enabled: true)
         spellingMessage = ""
     }
 
     public func setCapitalizationEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             capitalizationEnabled = false
-            recordFeature(.capitalization, enabled: false)
+            state.record(.capitalization, enabled: false)
             firstLetterInputReady = false
             if !boundaryEnabled { stopBoundaryMonitor() }
             else { coordinator.clearBoundary(); configureInputTap() }
@@ -734,7 +702,7 @@ public final class ManualCorrectionController: ObservableObject {
         }
         guard !capitalizationEnabled, ensureBoundaryMonitor() else { return }
         capitalizationEnabled = true
-        recordFeature(.capitalization, enabled: true)
+        state.record(.capitalization, enabled: true)
         configureInputTap()
     }
 
@@ -830,16 +798,16 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func setSubstitutionEnabled(_ value: Bool) {
-        guard !isPaused || suspendingFeatures else { return }
+        guard !isPaused || state.suspending else { return }
         if !value {
             substitutionEnabled = false
-            recordFeature(.substitution, enabled: false)
+            state.record(.substitution, enabled: false)
             if !boundaryEnabled { stopBoundaryMonitor() } else { coordinator.clearBoundary() }
             return
         }
         guard !substitutionEnabled, ensureBoundaryMonitor() else { return }
         substitutionEnabled = true
-        recordFeature(.substitution, enabled: true)
+        state.record(.substitution, enabled: true)
     }
 
     private func ensureBoundaryMonitor() -> Bool {
@@ -928,9 +896,9 @@ public final class ManualCorrectionController: ObservableObject {
         wordFeedback.reset()
         // Runtime cleanup (quit / hotkey failure) is not a user's choice.
         // setEnabled(false) persists an explicit master toggle separately.
-        let wasSuspending = suspendingFeatures
-        suspendingFeatures = true
-        defer { suspendingFeatures = wasSuspending }
+        let wasSuspending = state.suspending
+        state.suspending = true
+        defer { state.suspending = wasSuspending }
         recordingShortcut = false
         setCaseEnabled(false)
         setTranslationEnabled(false)
