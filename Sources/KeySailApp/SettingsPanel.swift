@@ -37,6 +37,8 @@ struct SettingsPanel: View {
     }
 
     @ObservedObject var manual: ManualCorrectionController
+    var showWelcome: () -> Void
+    @State private var showReport = false
     @State private var page: Page = .general
     @State private var confirmReset = false
     @State private var downloadConfiguration: TranslationSession.Configuration?
@@ -74,6 +76,7 @@ struct SettingsPanel: View {
             }
             await manual.refreshTranslationAvailability()
         }
+        .sheet(isPresented: $showReport) { BugReportPanel() }
         .alert("Очистить локальные исключения?", isPresented: $confirmReset) {
             Button("Отмена", role: .cancel) {}
             Button("Очистить", role: .destructive) { manual.clearLearned() }
@@ -283,7 +286,12 @@ struct SettingsPanel: View {
                     }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 groupLabel("ПРОВЕРКА ОРФОГРАФИИ")
-                card { SpellingPreview(manual: manual) }
+                card { SpellingPreview(manual: manual) }.disabled(manual.isPaused)
+                card {
+                    row("Сообщить об ошибке", detail: "Подготовить отчёт без истории ввода") {
+                        Button("Открыть…") { showReport = true }.controlSize(.small)
+                    }
+                }
             }
         }
     }
@@ -291,6 +299,14 @@ struct SettingsPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             card {
                 row("Версия", detail: "\(version)") { EmptyView() }
+                divider
+                row("Первый запуск", detail: "Разрешения и начало работы") {
+                    Button("Открыть") { showWelcome() }.controlSize(.small)
+                }
+                divider
+                row("Сообщить об ошибке", detail: "Скопировать или сохранить отчёт") {
+                    Button("Открыть…") { showReport = true }.controlSize(.small)
+                }
                 divider
                 row("Звук исправления", detail: "Thocky Silent · NERF MAN · MIT") {
                     Link("Источник", destination: URL(string: "https://mechvibes.com/sound-packs/thocky-silent")!).font(.caption)

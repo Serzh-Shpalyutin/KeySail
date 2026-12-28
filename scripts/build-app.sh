@@ -10,6 +10,15 @@ app="${KEYSAIL_APP_DIR:-$PWD/.artifacts}/KeySail.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/KeySail"
 cp scripts/Info.plist "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+if [[ -n "${KEYSAIL_BUNDLE_ID:-}" ]]; then
+    [[ "$KEYSAIL_BUNDLE_ID" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "Invalid bundle identifier" >&2; exit 2; }
+    /usr/libexec/PlistBuddy -c "Set CFBundleIdentifier $KEYSAIL_BUNDLE_ID" "$plist"
+fi
+if [[ -n "${KEYSAIL_ISSUES_URL:-}" ]]; then
+    [[ "$KEYSAIL_ISSUES_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/new$ ]] || { echo "Specify a GitHub issues/new HTTPS URL" >&2; exit 2; }
+    /usr/libexec/PlistBuddy -c "Add KeySailIssuesURL string $KEYSAIL_ISSUES_URL" "$plist"
+fi
 cp Data/Sounds/Correction.wav "$app/Contents/Resources/Correction.wav"
 cp Data/Sounds/LICENSE.txt "$app/Contents/Resources/CorrectionSound-LICENSE.txt"
 cp Data/Sounds/NOTICE.md "$app/Contents/Resources/CorrectionSound-NOTICE.md"
@@ -27,6 +36,12 @@ if [[ "$identity" == "KeySail Development" ]]; then
         exit 1
     fi
 fi
-codesign --force --sign "$identity" --timestamp=none "$app"
+if [[ "${KEYSAIL_DISTRIBUTION:-0}" == 1 ]]; then
+    [[ "$identity" == "Developer ID Application:"* ]] || { echo "Distribution requires Developer ID Application" >&2; exit 2; }
+    [[ -n "${KEYSAIL_BUNDLE_ID:-}" && "$KEYSAIL_BUNDLE_ID" != "local.keysail.development" ]] || { echo "Specify a permanent production KEYSAIL_BUNDLE_ID" >&2; exit 2; }
+    codesign --force --sign "$identity" --options runtime --timestamp "$app"
+else
+    codesign --force --sign "$identity" --timestamp=none "$app"
+fi
 codesign --verify --strict "$app"
 echo "$app"

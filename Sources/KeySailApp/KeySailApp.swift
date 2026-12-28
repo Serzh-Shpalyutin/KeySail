@@ -22,6 +22,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     private let manual = ManualCorrectionController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
+    private let welcomeKey = "keysail.welcome.completed.v1"
     private var pauseStatusSubscription: AnyCancellable?
     private var wakeToken: NSObjectProtocol?
 
@@ -45,9 +47,9 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
                 MainActor.assumeIsolated { self?.manual.refreshPermission() }
             }
         manual.refreshPermission()
-        // Existing installations start silently in the menu bar. A first
-        // launch without Accessibility still needs the permission guidance.
-        if !manual.trusted { showSettings(nil) }
+        // Show the welcome once; never change previously selected functions.
+        if !UserDefaults.standard.bool(forKey: welcomeKey) { showWelcome() }
+        else if !manual.trusted { showSettings(nil) }
     }
 
     // Returning from System Settings also checks the newly granted access.
@@ -55,7 +57,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         manual.refreshPermission()
-        if !manual.trusted { showSettings(nil) }
+        if welcomeWindow?.isVisible == true || !UserDefaults.standard.bool(forKey: welcomeKey) { showWelcome() }
+        else if !manual.trusted { showSettings(nil) }
         else if let button = statusItem?.button, statusItem?.menu == nil { showQuickMenu(button) }
         return true
     }
@@ -169,13 +172,35 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     @objc private func toggleSound() { manual.setSoundEnabled(!manual.soundEnabled) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
+    private func showWelcome() {
+        manual.refreshPermission()
+        let window: NSWindow
+        if let existing = welcomeWindow { window = existing }
+        else {
+            let view = WelcomePanel(manual: manual, finish: { [weak self] in
+                guard let self else { return }
+                UserDefaults.standard.set(true, forKey: self.welcomeKey)
+                self.welcomeWindow?.close()
+            })
+            window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.title = "KeySail"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 560, height: 430))
+            window.center()
+            welcomeWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func showSettings(_ sender: Any?) {
         manual.refreshPermission()
         let window: NSWindow
         if let existing = settingsWindow {
             window = existing
         } else {
-            let controller = NSHostingController(rootView: SettingsPanel(manual: manual))
+            let controller = NSHostingController(rootView: SettingsPanel(manual: manual, showWelcome: { [weak self] in self?.showWelcome() }))
             window = NSWindow(contentViewController: controller)
             window.title = "Настройки KeySail"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

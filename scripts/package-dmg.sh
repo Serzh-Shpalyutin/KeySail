@@ -1,0 +1,61 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mode="${1:---release}"
+case "$mode" in
+    --preview)
+        export KEYSAIL_DISTRIBUTION=0
+        export KEYSAIL_SIGN_IDENTITY="KeySail Development"
+        unset KEYSAIL_BUNDLE_ID
+        suffix="-local-preview"
+        ;;
+    --release)
+        : "${KEYSAIL_SIGN_IDENTITY:?Set the Developer ID Application signing identity}"
+        : "${KEYSAIL_BUNDLE_ID:?Set the permanent production bundle identifier}"
+        : "${KEYSAIL_NOTARY_PROFILE:?Set an existing notarytool Keychain profile}"
+        : "${KEYSAIL_ISSUES_URL:?Set the real project GitHub Issues URL}"
+        [[ "$KEYSAIL_SIGN_IDENTITY" == "Developer ID Application:"* ]] || { echo "Developer ID Application required" >&2; exit 2; }
+        security find-identity -v -p codesigning | grep -F -- "$KEYSAIL_SIGN_IDENTITY" >/dev/null || { echo "Valid Developer ID Application identity not found" >&2; exit 2; }
+        export KEYSAIL_DISTRIBUTION=1
+        suffix=""
+        ;;
+    *) echo "Use --preview or --release" >&2; exit 2 ;;
+esac
+export KEYSAIL_SIGN_IDENTITY KEYSAIL_BUNDLE_ID KEYSAIL_ISSUES_URL
+# Xcode provides notarytool and stapler; respect the caller's selected toolchain.
+export KEYSAIL_BUILD_PATH="${KEYSAIL_BUILD_PATH:-.build-xcode}"
+version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' scripts/Info.plist)
+arch=$(uname -m)
+out="${KEYSAIL_DMG_DIR:-$PWD/.artifacts/distribution}"
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+dmg="$out/KeySail-$version-$arch$suffix.dmg"
+[[ ! -e "$dmg" ]] || { echo "Refusing to overwrite $dmg" >&2; exit 2; }
+stage=$(mktemp -d "${TMPDIR:-/tmp}/keysail-dmg.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/payload"
+KEYSAIL_APP_DIR="$stage/payload" ./scripts/build-app.sh release
+ln -s /Applications "$stage/payload/Applications"
+cat > "$stage/payload/Как установить.txt" <<'NOTE'
+Перетащите KeySail в Applications (Программы) и запустите оттуда.
+При первом запуске приложение объяснит, как предоставить системные разрешения.
+Установите нужные раскладки русского и английского языков в macOS.
+В разделе «О программе» можно подготовить отчёт об ошибке.
+NOTE
+if [[ "$mode" == --preview ]]; then
+    printf '\nЛОКАЛЬНАЯ ПРОБНАЯ СБОРКА. Не для распространения: подпись разработки, без нотарификации Apple.\n' >> "$stage/payload/Как установить.txt"
+fi
+candidate="$stage/KeySail.dmg"
+hdiutil create -quiet -volname KeySail -srcfolder "$stage/payload" -fs HFS+ -format UDZO "$candidate"
+hdiutil verify "$candidate"
+if [[ "$mode" == --release ]]; then
+    codesign --force --sign "$KEYSAIL_SIGN_IDENTITY" --timestamp "$candidate"
+    codesign --verify --strict "$candidate"
+    xcrun notarytool submit "$candidate" --keychain-profile "$KEYSAIL_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$candidate"
+    xcrun stapler validate "$candidate"
+    spctl --assess --type open --context context:primary-signature --verbose=2 "$candidate"
+fi
+mv "$candidate" "$dmg"
+(cd "$out" && shasum -a 256 "$(basename "$dmg")" > "$(basename "$dmg").sha256")
+echo "$dmg"
