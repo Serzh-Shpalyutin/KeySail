@@ -23,7 +23,7 @@ final class CorrectionFeedback {
         guard let url else { return }
         for _ in 0..<3 {
             guard let player = try? AVAudioPlayer(contentsOf: url) else { break }
-            player.volume = 0.864 // +20% relative to the previous 0.72 gain
+            player.volume = 1.0 // Remaining gain is baked into the resource to stay within the player limit.
             player.prepareToPlay()
             players.append(player)
         }

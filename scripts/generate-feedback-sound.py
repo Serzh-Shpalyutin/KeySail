@@ -64,8 +64,9 @@ for key, at, gain in [("ControlLeft", .007, .85), ("Space", .077, 1.)]:
         if offset+i < len(samples): samples[offset+i] += value * gain
 peak = max(abs(x) for x in samples)
 assert peak > .001
-# Exactly the same gain and pair as the accepted demo, without repetitions.
-scaled = [value * .32 / peak for value in samples]
+# Same approved pair; 0.864 × 1.20 = 1.0368, so the remaining gain
+# above AVAudioPlayer’s maximum is baked into the safe, unclipped PCM.
+scaled = [value * (.32 * 1.0368) / peak for value in samples]
 destination = Path(__file__).resolve().parents[1] / "Data" / "Sounds" / "Correction.wav"
 with wave.open(str(destination), "wb") as file:
     file.setnchannels(1)
