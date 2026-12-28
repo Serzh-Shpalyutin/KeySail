@@ -1,8 +1,12 @@
+<p align="center"><img src="Data/Brand/AppIcon.png" alt="KeySail" width="144"></p>
+
 # KeySail
 
 Нативный помощник ввода для macOS 15+ (первый релиз ориентирован на Apple Silicon). Swift 6, SwiftUI, AppKit; без Rust, WebView и сервера.
 
-## Текущая версия 0.8.53 (статистическая модель, автоматическая бета)
+## Текущий релиз 0.8.54
+
+[Скачать установочный DMG](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest). Фирменный стиль KeySail; функции версии 0.8.53 сохранены.
 
 - Независимое ядро: преобразование проверяемых слов RU/EN, консервативное решение о коррекции, интерфейс словаря и модульные тесты.
 - Системный адаптер словаря macOS и чтение статуса разрешений.
@@ -19,7 +23,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer KEYSAIL_BUILD_PATH=.bui
 open .artifacts/KeySail.app
 ```
 
-Package.swift открывается в Xcode. После первоначальной настройки Xcode доступна также стандартная команда `swift test`. Скрипт подписывает локальное .app сертификатом KeySail Development (пользовательская связка ключей, политика codeSign). Это сертификат только для разработки на этом Mac, не для распространения. На другой машине для предпросмотра можно явно выбрать KEYSAIL_SIGN_IDENTITY=-, но ad-hoc подпись меняет идентичность после каждой сборки. Для распространения потребуется Developer ID и нотарификация. Не обходить Gatekeeper или TCC.
+Package.swift открывается в Xcode. После первоначальной настройки Xcode доступна также стандартная команда `swift test`. Скрипт подписывает локальное .app сертификатом KeySail Development (пользовательская связка ключей, политика codeSign). Это сертификат только для разработки на этом Mac, не для распространения. На другой машине для предпросмотра можно явно выбрать KEYSAIL_SIGN_IDENTITY=-, но ad-hoc подпись меняет идентичность после каждой сборки. Текущий релиз имеет подпись ad hoc без Developer ID и нотарификации; для полностью подписанного распространения требуется Developer ID и нотарификация. Не обходить Gatekeeper или TCC.
 
 [Архитектура](docs/ARCHITECTURE.md) · [Исследование аналогов](docs/REFERENCES.md)
 
@@ -94,7 +98,7 @@ Public bundled frequency corpus only; deterministic frequency/length strata, rea
 
 0.8.5: Optional explicit selected-text case conversion (⌃⌥C). Lower or mixed case becomes uppercase, all uppercase becomes lowercase; Unicode punctuation/whitespace and layout are preserved, selection remains selected for repeated conversion. Up to 2,000 source UTF-16 units and 4,000 result units, exact selection verification, undo ⌃⌥Z. Separate checkbox in settings/quick menu; no language model or network required.
 
-0.8.6: Optional scope for all compatible applications (default TextEdit; persistent explicit switch). Per-app exceptions by bundle ID for automatic/early layout, spelling, sentence case, substitutions, manual layout, selected-text case and translation. Choose running/installed apps, disable all or selected features, remove rule to restore defaults. Xcode, VS Code and Cursor start with automatic functions excluded; user can adjust. Password managers, terminals, system login/security apps remain hard-blocked; secure/sensitive text fields and address/search fields are skipped, automatic browser correction only for ordinary multiline text areas. All text reading remains bounded Accessibility selection/range; never read AXValue, clipboard or typed characters. Unsupported or read-only fields safely skip. This is cross-app beta, not a guarantee of application compatibility.
+0.8.6: Optional scope for all compatible applications (default TextEdit; persistent explicit switch). Per-app exceptions by bundle ID for automatic/early layout, spelling, sentence case, substitutions, manual layout, selected-text case and translation. Choose running/installed apps, disable all or selected features, remove rule to restore defaults. Xcode, VS Code and Cursor start with automatic functions excluded; user can adjust. Password managers, terminals, system login/security apps remain hard-blocked; secure/sensitive text fields and address/search fields are skipped, automatic browser correction only for ordinary multiline text areas. All text reading remains bounded Accessibility selection/range; never read AXValue, clipboard or typed characters. Unsupported or read-only fields safely skip. This was the initial cross-app implementation, not a guarantee of application compatibility.
 
 0.8.7: Custom shortcuts for manual layout, undo, translation, case and optional toggles for automatic layout/early/spelling/capitalization/substitutions. Two or more modifiers, physical key independent of input language. Settings editor includes chord recorder active only in the app, manual modifier/key selection, duplicate and OS registration checks, transactional rollback, local persistence and default reset. No typed characters recorded.
 

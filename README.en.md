@@ -1,10 +1,12 @@
+<p align="center"><img src="Data/Brand/AppIcon.png" alt="KeySail" width="144"></p>
+
 # KeySail
 
 **Type naturally. Let your keyboard follow.**
 
 KeySail is a native macOS menu bar utility that detects text typed in the wrong keyboard layout and corrects it for you. It is built for people who switch between Russian and English throughout the day, without sending their typing to a cloud service.
 
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Status](https://img.shields.io/badge/status-beta-blue)](#project-status)
+[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.8.54-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
 
 [Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
 
@@ -26,6 +28,10 @@ KeySail is a native macOS menu bar utility that detects text typed in the wrong 
 
 ## Getting started
 
+**[Download KeySail for macOS (Apple Silicon)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)**
+
+Open the DMG, drag KeySail into Applications and launch it. This release is not notarized by Apple; see the distribution notes below.
+
 KeySail lives in the macOS menu bar. Click its icon to access quick settings, pause the utility, or open the full settings window.
 
 - Apple's standard Russian and English input sources must be installed.
@@ -46,11 +52,11 @@ Try a simple example in an empty TextEdit document: with the English keyboard se
 
 ## Project status
 
-KeySail is currently in beta. The latest candidate is **0.8.53**, with 163 automated unit and regression tests passing locally. The initial target is Apple Silicon; development and manual compatibility work have been performed on macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
+The current release is **0.8.54**, with a new brand identity and the functionality of 0.8.53. All 163 automated unit and regression tests passed locally; see the release notes for CI results and compatibility limitations. The initial target is Apple Silicon; development and manual compatibility work have been performed on macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
 
 Text replacement depends on the capabilities exposed by each application. Browser search fields, web editors, Telegram, Spotlight and Finder are supported through guarded editor-specific paths; compatibility may vary. Automated tests are not a substitute for real keyboard input testing.
 
-The community DMG for Apple Silicon is distributed as an unnotarized preview via [GitHub Releases](https://github.com/Serzh-Shpalyutin/KeySail/releases). macOS may block an unnotarized app; keep Gatekeeper and other system protections enabled. See [distribution notes](docs/DISTRIBUTION.md) for signing and packaging details. The source can be built locally today.
+The Apple Silicon DMG is available as an ad-hoc-signed release without Developer ID or Apple notarization via [GitHub Releases](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest). macOS may block an unnotarized app; keep Gatekeeper and other system protections enabled. See [distribution notes](docs/DISTRIBUTION.md) for signing and packaging details. The source can be built locally today.
 
 ## Build from source
 

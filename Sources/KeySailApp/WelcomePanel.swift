@@ -15,9 +15,10 @@ struct WelcomePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 13) {
-                Image(systemName: "keyboard").font(.system(size: 30, weight: .medium))
-                    .foregroundStyle(Color.accentColor).frame(width: 52, height: 52)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 13))
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable().interpolation(.high).scaledToFit()
+                    .frame(width: 56, height: 56)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Добро пожаловать в KeySail").font(.title2.weight(.semibold))
                     Text("Раскладка и опечатки исправляются прямо при вводе.")
@@ -38,7 +39,7 @@ struct WelcomePanel: View {
             .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 11))
             Label("Текст обрабатывается локально. Пароли и защищённые поля пропускаются. История набора не сохраняется.", systemImage: "lock.shield")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Label("После настройки нажмите на значок клавиатуры в строке меню. Там находятся функции, пауза и настройки.", systemImage: "menubar.rectangle")
+            Label("После настройки нажмите на значок KeySail в строке меню. Там находятся функции, пауза и настройки.", systemImage: "menubar.rectangle")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             HStack {

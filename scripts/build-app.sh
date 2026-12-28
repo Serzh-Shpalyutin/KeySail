@@ -20,6 +20,8 @@ if [[ -n "${KEYSAIL_ISSUES_URL:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Add KeySailIssuesURL string $KEYSAIL_ISSUES_URL" "$plist"
 fi
 cp LICENSE "$app/Contents/Resources/KeySail-LICENSE.txt"
+cp Data/Brand/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+cp Data/Brand/MenuIcon.png "$app/Contents/Resources/MenuIcon.png"
 cp Data/Sounds/Correction.wav "$app/Contents/Resources/Correction.wav"
 cp Data/Sounds/LICENSE.txt "$app/Contents/Resources/CorrectionSound-LICENSE.txt"
 cp Data/Sounds/NOTICE.md "$app/Contents/Resources/CorrectionSound-NOTICE.md"

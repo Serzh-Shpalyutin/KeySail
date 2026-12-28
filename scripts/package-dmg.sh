@@ -47,6 +47,7 @@ KEYSAIL_APP_DIR="$stage/payload" ./scripts/build-app.sh release
 ln -s /Applications "$stage/payload/Applications"
 cat > "$stage/payload/Как установить.txt" <<'NOTE'
 Перетащите KeySail в Applications (Программы) и запустите оттуда.
+Перед запуском завершите работу других переключателей раскладки.
 При первом запуске приложение объяснит, как предоставить системные разрешения.
 Установите нужные раскладки русского и английского языков в macOS.
 В разделе «О программе» можно подготовить отчёт об ошибке.
@@ -56,7 +57,7 @@ if [[ "$mode" == --preview ]]; then
 elif [[ "$mode" == --unnotarized ]]; then
     cat >> "$stage/payload/Как установить.txt" <<'NOTE'
 
-Пробная сборка для Apple Silicon. Проверена на macOS 27.
+Релиз KeySail для Apple Silicon. Проверенная платформа: macOS 27.
 Приложение имеет техническую подпись ad hoc, но не подписано Developer ID
 и не нотарифицировано Apple. Gatekeeper может отказать в запуске.
 Не отключайте системные средства защиты. Проверяйте источник и SHA-256

@@ -31,7 +31,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         NSApp.setActivationPolicy(.accessory)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
-            button.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KeySail")
+            button.image = brandStatusIcon()
             button.image?.isTemplate = true
             button.toolTip = "KeySail · ЛКМ / ПКМ — меню"
             button.target = self
@@ -69,10 +69,22 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         manual.disable()
     }
 
+    private func brandStatusIcon() -> NSImage? {
+        if let url = Bundle.main.url(forResource: "MenuIcon", withExtension: "png"),
+           let icon = NSImage(contentsOf: url) {
+            icon.size = NSSize(width: 18, height: 18)
+            icon.isTemplate = true
+            icon.accessibilityDescription = "KeySail"
+            return icon
+        }
+        // SwiftPM's unbundled executable remains usable without packaging.
+        return NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KeySail")
+    }
+
     private func updateStatusIcon(pausedUntil: Date?) {
         guard let button = statusItem?.button else { return }
-        button.image = NSImage(systemSymbolName: pausedUntil == nil ? "keyboard" : "pause.circle",
-                              accessibilityDescription: pausedUntil == nil ? "KeySail" : "KeySail на паузе")
+        button.image = pausedUntil == nil ? brandStatusIcon()
+            : NSImage(systemSymbolName: "pause.circle", accessibilityDescription: "KeySail на паузе")
         button.image?.isTemplate = true
         button.toolTip = pausedUntil.map { "KeySail · пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
             ?? "KeySail · ЛКМ / ПКМ — меню"
