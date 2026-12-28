@@ -25,7 +25,7 @@ struct ShortcutPanel: View {
                     ForEach(ShortcutAction.allCases.filter { !$0.required }) { item in row(item) }
                 }.padding(5)
             }
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 10))
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text(action.title).font(.subheadline.weight(.semibold))
@@ -66,7 +66,7 @@ struct ShortcutPanel: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }.padding(12)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+                .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 10))
                 .disabled(false)
             HStack {
                 Button("Сбросить по умолчанию") { resetConfirm = true }.disabled(recording)

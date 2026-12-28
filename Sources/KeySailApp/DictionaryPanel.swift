@@ -49,7 +49,7 @@ struct DictionaryPanel: View {
             }.foregroundStyle(.secondary)
 
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 10).fill(SettingsPalette.surface)
                 if entries.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: kind == .word ? "text.book.closed" : "shield")

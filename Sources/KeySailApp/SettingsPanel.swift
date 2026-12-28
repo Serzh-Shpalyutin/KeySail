@@ -58,7 +58,7 @@ struct SettingsPanel: View {
             }
             .padding(.horizontal, 18).padding(.top, 17).padding(.bottom, 13)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(SettingsPalette.canvas)
         }
         .frame(minWidth: 660, minHeight: 510)
         .ignoresSafeArea(.container, edges: .top)
@@ -92,7 +92,7 @@ struct SettingsPanel: View {
         .padding(.horizontal, 8).padding(.top, 40)
         .frame(width: 192)
         .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(SidebarMaterial())
+        .background(SettingsPalette.sidebar)
     }
 
     private func navRow(_ item: Page) -> some View {
@@ -320,7 +320,7 @@ struct SettingsPanel: View {
     private var divider: some View { Divider().overlay(Color.primary.opacity(0.025)).padding(.horizontal, 12) }
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
+            .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 10))
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.055)).allowsHitTesting(false) }
     }
     private func row<Trailing: View>(_ title: String, detail: String, @ViewBuilder trailing: () -> Trailing) -> some View {
@@ -339,14 +339,4 @@ struct SettingsPanel: View {
                 .accessibilityLabel(title).accessibilityHint(detail).disabled(!available)
         }
     }
-}
-
-/// Native material adapts automatically to light/dark appearance and contrast.
-private struct SidebarMaterial: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        view.material = .sidebar; view.blendingMode = .withinWindow; view.state = .followsWindowActiveState
-        return view
-    }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }

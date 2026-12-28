@@ -82,7 +82,7 @@ struct AppExceptionsPanel: View {
                                 )).toggleStyle(.checkbox)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
+                            .padding(12).background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 9))
                     } else {
                         Text("Добавь приложение, чтобы настроить исключения.").font(.caption).foregroundStyle(.secondary)
                     }

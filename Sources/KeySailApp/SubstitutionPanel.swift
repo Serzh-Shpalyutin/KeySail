@@ -55,7 +55,7 @@ struct SubstitutionPanel: View {
                 Text("\(manual.substitutionRules.count)").monospacedDigit()
             }.font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 12)
             ZStack {
-                RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor))
+                RoundedRectangle(cornerRadius: 10).fill(SettingsPalette.surface)
                 if manual.substitutionRules.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "text.badge.plus").font(.system(size: 24)).foregroundStyle(.secondary)
