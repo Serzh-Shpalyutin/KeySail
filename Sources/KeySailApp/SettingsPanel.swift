@@ -45,6 +45,7 @@ struct SettingsPanel: View {
     }
 
     @ObservedObject var manual: ManualCorrectionController
+    @ObservedObject var updates: UpdateController
     var showWelcome: () -> Void
     @State private var showReport = false
     @State private var page: Page = .general
@@ -311,6 +312,14 @@ struct SettingsPanel: View {
         VStack(alignment: .leading, spacing: 14) {
             card {
                 row("Версия", detail: "\(version)") { EmptyView() }
+                if updates.configured {
+                    divider
+                    row("Обновления", detail: updates.availableVersion.map { "Доступна версия \($0)" } ?? "Установка только с вашего подтверждения") {
+                        Button("Проверить…") { updates.check() }.controlSize(.small).disabled(!updates.canCheck)
+                    }
+                    divider
+                    setting("Проверять обновления автоматически", detail: "При запуске и раз в сутки; без телеметрии", value: Binding(get: { updates.automaticChecks }, set: { updates.setAutomaticChecks($0) }))
+                }
                 divider
                 row("Первый запуск", detail: "Разрешения и начало работы") {
                     Button("Открыть") { showWelcome() }.controlSize(.small)

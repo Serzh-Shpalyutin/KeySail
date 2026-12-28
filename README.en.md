@@ -34,6 +34,10 @@ macOS remembers the exception for that build. Do not disable Gatekeeper, SIP or 
 
 [Official Apple instructions](https://support.apple.com/en-us/102445).
 
+### In-app updates (from 0.9.0)
+
+The 0.9.0 community build adds [Sparkle](https://sparkle-project.org/): checks on launch and daily, with installation requiring user confirmation. Checks can be disabled from the menu or About. EdDSA verifies the signed update archive and feed; system profiling is disabled. Typing correction remains local. Versions 0.8.60 and earlier need a one-time manual installation of a newer DMG. With ad-hoc signing, macOS may require permissions again after an update.
+
 ## Features
 
 | Feature | What it does |
@@ -78,7 +82,7 @@ The Apple Silicon DMG is available as an ad-hoc-signed release without Developer
 
 ## Build from source
 
-**Requirements:** Apple Silicon Mac, full Xcode 27 (Swift 6 toolchain), with Xcode components installed. No third-party runtime dependencies or backend services are required.
+**Requirements:** Apple Silicon Mac, full Xcode 27 (Swift 6 toolchain), with Xcode components installed. Sparkle is the only third-party runtime dependency, checksum-pinned by SwiftPM. No custom backend is required.
 
 From the repository root:
 
@@ -113,7 +117,7 @@ The language engine uses local word-frequency, character-pattern and context evi
 
 KeySail is designed to work locally. It does not send typed text to a server, maintain a keystroke history, or use the clipboard for automatic correction. Accessibility reads are restricted to relevant editor context, and protected or unsupported fields are skipped when the available system indicators identify them. User dictionaries, shortcuts, exclusions and feature preferences are stored locally.
 
-On-device translation uses Apple's system language assets. Diagnostic reports are opt-in, editable and not sent automatically. See [SECURITY.md](SECURITY.md) for responsible reporting and safe testing guidance.
+On-device translation uses Apple's system language assets. Starting with 0.9.0 the app can check for and download signed updates from GitHub Pages/Releases (checks can be disabled); no typed text or dictionary contents are included. Diagnostic reports are opt-in, editable and not sent automatically. See [SECURITY.md](SECURITY.md) for responsible reporting and safe testing guidance.
 
 ## Contributing
 
@@ -129,3 +133,5 @@ Bundled data and assets have separate licensing and attribution:
 - Correction sound: [MIT](Data/Sounds/LICENSE.txt), adapted from NERF MAN's *Thocky Silent* pack. See the [sound notice](Data/Sounds/NOTICE.md).
 
 The MIT license for the application does not override the separate terms for these third-party resources.
+
+- Updates: [Sparkle and third-party components](Data/ThirdParty/Sparkle-LICENSE.txt).

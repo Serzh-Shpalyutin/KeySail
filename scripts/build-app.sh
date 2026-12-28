@@ -18,10 +18,20 @@ if [[ "$developer_tools" == 1 && "$configuration" == release ]]; then
     swift_args+=(-Xswiftc -DKEYSAIL_DEVELOPER_TOOLS)
 fi
 swift build "${swift_args[@]}" --product KeySail
-bin="$(swift build "${swift_args[@]}" --show-bin-path)/KeySail"
+bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
+bin="$bin_dir/KeySail"
 app="${KEYSAIL_APP_DIR:-$PWD/.artifacts}/KeySail.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/KeySail"
+# Sparkle is a versioned dynamic framework; ditto preserves symlinks.
+framework_source="$bin_dir/Sparkle.framework"
+[[ -f "$framework_source/Versions/B/Sparkle" ]] || { echo "Missing SwiftPM Sparkle artifact" >&2; exit 1; }
+mkdir -p "$app/Contents/Frameworks"
+framework="$app/Contents/Frameworks/Sparkle.framework"
+ditto "$framework_source" "$framework"
+if ! otool -l "$app/Contents/MacOS/KeySail" | grep -F 'path @executable_path/../Frameworks ' >/dev/null; then
+    install_name_tool -add_rpath '@executable_path/../Frameworks' "$app/Contents/MacOS/KeySail"
+fi
 cp scripts/Info.plist "$app/Contents/Info.plist"
 plist="$app/Contents/Info.plist"
 if [[ -n "${KEYSAIL_BUNDLE_ID:-}" ]]; then
@@ -32,7 +42,12 @@ if [[ -n "${KEYSAIL_ISSUES_URL:-}" ]]; then
     [[ "$KEYSAIL_ISSUES_URL" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/new$ ]] || { echo "Specify a GitHub issues/new HTTPS URL" >&2; exit 2; }
     /usr/libexec/PlistBuddy -c "Add KeySailIssuesURL string $KEYSAIL_ISSUES_URL" "$plist"
 fi
+# This production channel must never replace a developer or custom-ID app.
+if [[ "$developer_tools" == 0 && "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")" == local.keysail.community ]]; then
+    /usr/libexec/PlistBuddy -c "Merge scripts/Updates.plist" "$plist"
+fi
 cp LICENSE "$app/Contents/Resources/KeySail-LICENSE.txt"
+cp Data/ThirdParty/Sparkle-LICENSE.txt "$app/Contents/Resources/Sparkle-LICENSE.txt"
 cp Data/Brand/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 cp Data/Brand/MenuIcon.png "$app/Contents/Resources/MenuIcon.png"
 cp Data/Sounds/Correction.wav "$app/Contents/Resources/Correction.wav"
@@ -53,6 +68,17 @@ if [[ "$identity" == "KeySail Development" ]]; then
         exit 1
     fi
 fi
+# Re-sign nested code from inside out, preserving upstream helper entitlements.
+# No --deep signing: nested identity and options are explicit.
+if [[ "$identity" == "Developer ID Application:"* ]]; then
+    signer=(--force --sign "$identity" --timestamp --options runtime)
+else
+    signer=(--force --sign "$identity" --timestamp=none)
+fi
+for nested in "$framework/Versions/B/XPCServices/Downloader.xpc" "$framework/Versions/B/XPCServices/Installer.xpc" "$framework/Versions/B/Updater.app" "$framework/Versions/B/Autoupdate"; do
+    codesign "${signer[@]}" --preserve-metadata=entitlements,flags "$nested"
+done
+codesign "${signer[@]}" --preserve-metadata=entitlements,flags "$framework/Versions/B"
 if [[ "${KEYSAIL_DISTRIBUTION:-0}" == 1 ]]; then
     [[ "$identity" == "Developer ID Application:"* ]] || { echo "Distribution requires Developer ID Application" >&2; exit 2; }
     [[ -n "${KEYSAIL_BUNDLE_ID:-}" && "$KEYSAIL_BUNDLE_ID" != "local.keysail.development" ]] || { echo "Specify a permanent production KEYSAIL_BUNDLE_ID" >&2; exit 2; }
@@ -60,5 +86,5 @@ if [[ "${KEYSAIL_DISTRIBUTION:-0}" == 1 ]]; then
 else
     codesign --force --sign "$identity" --timestamp=none "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 echo "$app"

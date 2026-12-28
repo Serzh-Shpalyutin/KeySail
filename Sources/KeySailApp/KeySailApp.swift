@@ -20,11 +20,13 @@ struct KeySailApp {
 @MainActor
 private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let manual = ManualCorrectionController()
+    private let updates = UpdateController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var welcomeWindow: NSWindow?
     private let welcomeKey = "keysail.welcome.completed.v1"
     private var pauseStatusSubscription: AnyCancellable?
+    private var updateStatusSubscription: AnyCancellable?
     private var wakeToken: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,12 +42,16 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         }
         statusItem = item
         pauseStatusSubscription = manual.$pausedUntil.sink { [weak self] date in
-            self?.updateStatusIcon(pausedUntil: date)
+            self?.updateStatusIcon(pausedUntil: date, availableVersion: self?.updates.availableVersion)
         }
         wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.manual.refreshPermission() }
             }
+        updateStatusSubscription = updates.$availableVersion.sink { [weak self] version in
+            self?.updateStatusIcon(pausedUntil: self?.manual.pausedUntil, availableVersion: version)
+        }
+        updates.start()
         manual.refreshPermission()
         // Show the welcome once; never change previously selected functions.
         if !UserDefaults.standard.bool(forKey: welcomeKey) { showWelcome() }
@@ -81,13 +87,14 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         return NSImage(systemSymbolName: "keyboard", accessibilityDescription: "KeySail")
     }
 
-    private func updateStatusIcon(pausedUntil: Date?) {
+    private func updateStatusIcon(pausedUntil: Date?, availableVersion: String?) {
         guard let button = statusItem?.button else { return }
         button.image = pausedUntil == nil ? brandStatusIcon()
             : NSImage(systemSymbolName: "pause.circle", accessibilityDescription: "KeySail на паузе")
         button.image?.isTemplate = true
         button.toolTip = pausedUntil.map { "KeySail · пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
             ?? "KeySail · ЛКМ / ПКМ — меню"
+        if let version = availableVersion { button.toolTip = "KeySail · Доступно обновление \(version)" }
     }
 
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
@@ -144,6 +151,17 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         toggle("Звук исправления", action: #selector(toggleSound), checked: manual.soundEnabled,
                available: manual.soundAvailable)
         menu.addItem(.separator())
+        if updates.configured {
+            let update = NSMenuItem(title: updates.availableVersion.map { "Доступно обновление \($0)…" } ?? "Проверить обновления…", action: #selector(checkUpdates), keyEquivalent: "")
+            update.target = self
+            update.isEnabled = updates.canCheck
+            menu.addItem(update)
+            let auto = NSMenuItem(title: "Проверять обновления автоматически", action: #selector(toggleUpdateChecks), keyEquivalent: "")
+            auto.target = self
+            auto.state = updates.automaticChecks ? .on : .off
+            menu.addItem(auto)
+            menu.addItem(.separator())
+        }
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings(_:)), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
@@ -182,6 +200,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     @objc private func toggleManual() { manual.setEnabled(!manual.enabled) }
     @objc private func toggleLearning() { manual.setLearningEnabled(!manual.learningEnabled) }
     @objc private func toggleSound() { manual.setSoundEnabled(!manual.soundEnabled) }
+    @objc private func checkUpdates() { updates.check() }
+    @objc private func toggleUpdateChecks() { updates.setAutomaticChecks(!updates.automaticChecks) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
     /// Menu-only operation stays out of Dock and Cmd+Tab. When presenting
@@ -235,7 +255,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         if let existing = settingsWindow {
             window = existing
         } else {
-            let controller = NSHostingController(rootView: SettingsPanel(manual: manual, showWelcome: { [weak self] in self?.showWelcome() }))
+            let controller = NSHostingController(rootView: SettingsPanel(manual: manual, updates: updates, showWelcome: { [weak self] in self?.showWelcome() }))
             window = NSWindow(contentViewController: controller)
             window.title = "Настройки KeySail"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
