@@ -4,7 +4,6 @@ import KeySailMac
 
 struct SubstitutionPanel: View {
     @ObservedObject var manual: ManualCorrectionController
-    @Environment(\.dismiss) private var dismiss
     @State private var trigger = ""
     @State private var replacement = ""
     @State private var editing: String?
@@ -14,18 +13,6 @@ struct SubstitutionPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 11) {
-                Image(systemName: "arrow.triangle.swap")
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Автоподмена символов и фраз").font(.title2.weight(.semibold))
-                    Text("Свои быстрые комбинации").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
             Text("Набери точную комбинацию и нажми пробел. Регистр важен, раскладка не меняется. Например, P- → ₽.")
                 .font(.subheadline).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -111,12 +98,8 @@ struct SubstitutionPanel: View {
             }
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
             .frame(minHeight: 140)
-            HStack {
-                Label("Только на этом Mac", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Готово") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-        }.padding(22).frame(width: 520, height: 450)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func save() {

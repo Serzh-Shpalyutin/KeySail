@@ -4,7 +4,6 @@ import KeySailMac
 
 struct DictionaryPanel: View {
     @ObservedObject var manual: ManualCorrectionController
-    @Environment(\.dismiss) private var dismiss
     @State private var kind: UserDictionaryEntry.Kind = .word
     @State private var newWord = ""
     @State private var error: String?
@@ -17,18 +16,6 @@ struct DictionaryPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            HStack(spacing: 11) {
-                Image(systemName: "book.closed.fill")
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Пользовательский словарь").font(.title2.weight(.semibold))
-                    Text("Твои слова и правила исправления").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
             Picker("Тип записи", selection: $kind) {
                 Text("Мои слова").tag(UserDictionaryEntry.Kind.word)
                 Text("Не исправлять").tag(UserDictionaryEntry.Kind.exception)
@@ -103,16 +90,8 @@ struct DictionaryPanel: View {
             }
             .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.08)).allowsHitTesting(false) }
             .frame(minHeight: 140)
-            HStack {
-                Label("Хранится только на этом Mac", systemImage: "lock.fill")
-                    .font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Готово") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
         }
-        .padding(22)
-        .frame(width: 500, height: 420)
-        .onAppear { fieldFocused = true }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func add() {

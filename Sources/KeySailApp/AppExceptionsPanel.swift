@@ -6,7 +6,6 @@ import KeySailMac
 
 struct AppExceptionsPanel: View {
     @ObservedObject var manual: ManualCorrectionController
-    @Environment(\.dismiss) private var dismiss
     @State private var selectedID: String?
     @State private var chooseFile = false
     @State private var error: String?
@@ -23,18 +22,6 @@ struct AppExceptionsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 11) {
-                Image(systemName: "square.grid.2x2.fill")
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Совместимость и исключения").font(.title2.weight(.semibold))
-                    Text("Настройки действуют только для выбранного приложения").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
             HStack(alignment: .top, spacing: 14) {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
@@ -60,7 +47,7 @@ struct AppExceptionsPanel: View {
                                     HStack(spacing: 9) {
                                         appIcon(app.id)
                                         VStack(alignment: .leading, spacing: 3) {
-                                            Text(app.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                                            Text(app.name).font(.subheadline.weight(.medium)).lineLimit(2)
                                             Text(app.disabled.count == AppFeature.allCases.count ? "Всё отключено" : "\(app.disabled.count) отключено")
                                                 .font(.caption2).foregroundStyle(.secondary)
                                         }
@@ -82,9 +69,10 @@ struct AppExceptionsPanel: View {
                         selectedID = manual.appExceptions.first?.id
                     } label: { Label("Удалить настройки", systemImage: "minus.circle") }
                         .buttonStyle(.borderless).disabled(selected == nil)
-                }.frame(width: 202)
+                }.frame(width: 174)
                 Divider()
-                VStack(alignment: .leading, spacing: 8) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
                     if let app = selected {
                         Text(app.name).font(.headline)
                         Picker("Совместимость", selection: Binding(
@@ -127,19 +115,14 @@ struct AppExceptionsPanel: View {
                         Text("Выбери приложение слева или добавь новое.").foregroundStyle(.secondary)
                         Spacer()
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
             if let error { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange) }
             Label("Защищённые поля, менеджеры паролей и терминалы пропускаются всегда.", systemImage: "lock.shield")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Label("Хранится только на этом Mac", systemImage: "lock.fill").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("Готово") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
         }
-        .padding(22)
-        .frame(width: 674, height: 606)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear {
             selectedID = manual.appExceptions.first?.id
             let candidates = NSWorkspace.shared.runningApplications.compactMap { app -> RunningApp? in

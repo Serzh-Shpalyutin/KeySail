@@ -5,7 +5,6 @@ import KeySailMac
 
 struct ShortcutPanel: View {
     @ObservedObject var manual: ManualCorrectionController
-    @Environment(\.dismiss) private var dismiss
     @State private var action: ShortcutAction = .convert
     @State private var modifiers: ShortcutModifiers = [.control, .option]
     @State private var keyCode = UInt32(kVK_ANSI_K)
@@ -18,18 +17,6 @@ struct ShortcutPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 11) {
-                Image(systemName: "command")
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Горячие клавиши").font(.title2.weight(.semibold))
-                    Text("Свои сочетания для функций KeySail").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Действия с текстом").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
@@ -84,12 +71,12 @@ struct ShortcutPanel: View {
             HStack {
                 Button("Сбросить по умолчанию") { resetConfirm = true }.disabled(recording)
                 Spacer()
-                Button("Готово") { stopRecording(); dismiss() }.keyboardShortcut(.cancelAction)
             }
         }
-        .padding(22).frame(width: 620, height: 610)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { select(.convert) }
         .onDisappear { stopRecording() }
+        .onChange(of: manual.isPaused) { _, paused in if paused { stopRecording() } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in stopRecording() }
         .alert("Вернуть стандартные сочетания?", isPresented: $resetConfirm) {
             Button("Отмена", role: .cancel) {}
