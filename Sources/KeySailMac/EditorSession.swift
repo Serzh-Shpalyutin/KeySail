@@ -111,9 +111,14 @@ final class EditorSession {
         return AXValueCreate(.cfRange, &value)
     }
 
+    func write(_ attribute: String, on field: AXUIElement, value: CFTypeRef) -> AXError {
+        guard available(), editor.trusted, !editor.secure else { return .apiDisabled }
+        return editor.write(attribute, on: field, value: value)
+    }
+
     func setRange(_ span: TextSpan, on element: AXUIElement) -> Bool {
         guard editor.trusted, !editor.secure, let value = axRange(span) else { return false }
-        return editor.write(kAXSelectedTextRangeAttribute, on: element, value: value) == .success
+        return write(kAXSelectedTextRangeAttribute, on: element, value: value) == .success
     }
 
     func systemQueryAllowsRange(_ query: String, span: TextSpan, field: AXUIElement) -> Bool {

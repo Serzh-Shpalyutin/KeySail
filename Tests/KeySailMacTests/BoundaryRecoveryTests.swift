@@ -21,6 +21,7 @@ private final class LocalEditor: EditorEnvironment {
     var writes = 0, reads = 0, switches = 0, selections = 0
     var leaf = false
     var isSearch = false
+    var nativeField = false
     var textOnlySearchArea = false
     var resetCaretAfterValue = false
     var keyboardEditingAvailable = false
@@ -63,8 +64,11 @@ private final class LocalEditor: EditorEnvironment {
                 compatibility: EditorCompatibility) -> EditorAccess? {
         guard CFEqual(field, self.field) else { return nil }
         return EditorAccess(bundleID: bundleID, automatic: automatic, compatibility: compatibility,
-            role: "AXTextArea", subrole: nil, metadata: [isSearch ? "Search query" : "Message"], inWebArea: web,
-            editable: true, canSelect: true, canReplace: true, canSetValue: true, leaf: leaf, textOnlySearchArea: textOnlySearchArea)
+            role: nativeField ? "AXTextField" : "AXTextArea", subrole: nil,
+            metadata: [isSearch ? "Search query" : "Message"], inWebArea: web && !nativeField,
+            editable: true, canSelect: true, canReplace: true, native: nativeField, canSetValue: true,
+            leaf: leaf, nativeToolbar: nativeField && isSearch && EditorAccess.nativeBrowser(bundleID),
+            textOnlySearchArea: textOnlySearchArea)
     }
     func attribute(_ name: String, on field: AXUIElement) -> CFTypeRef? {
         guard CFEqual(field, self.field) else { return nil }
@@ -111,7 +115,7 @@ private final class LocalEditor: EditorEnvironment {
         if behavior == .refuses || behavior == .keyAfterRefusal { return .attributeUnsupported }
         if behavior == .ignores { return .success }
         if name == kAXValueAttribute {
-            #expect((leaf || (isSearch && textOnlySearchArea)) && web)
+            #expect(((leaf || (isSearch && textOnlySearchArea)) && web) || (nativeField && isSearch))
             view.setSelectedRange(NSRange(location: 0, length: view.string.utf16.count))
         } else { #expect(name == kAXSelectedTextAttribute && view.selectedRange().length > 0) }
         append(value as! String)
@@ -598,5 +602,51 @@ struct BoundaryRecoveryTests {
         feedback.automatic(pid: 8, field: e.field, span: .init(location: 6, length: 2))
         feedback.automatic(pid: 8, field: e.field, span: .init(location: 6, length: 5))
         #expect(sounds == 1)
+    }
+
+    @Test func applicationRouteMatrixUsesOneWriteAndPreservesSuffix() throws {
+        for (bundle, native, search, leaf, keyboard, budget) in [
+            ("com.apple.safari", true, true, false, false, 0.175),
+            ("com.google.chrome", true, true, false, false, 0.175),
+            ("ru.yandex.desktop.yandex-browser", true, true, false, false, 0.175),
+            ("com.google.chrome", false, true, true, false, 0.45),
+            ("com.google.chrome", false, false, true, false, 0.45),
+            ("com.openai.codex", false, false, false, true, 0.45),
+            ("ru.keepcoder.telegram", false, false, false, false, 0.175),
+            ("com.apple.textedit", false, false, false, false, 0.175),
+            ("com.apple.finder", true, false, false, false, 0.175),
+            ("com.apple.campo", true, true, false, false, 0.175)
+        ] {
+            let e = LocalEditor()
+            let c = try controller(e)
+            let tail = bundle == "com.apple.finder" ? ".txt" : ""
+            e.open("Ghbdtn " + tail, leaf: leaf)
+            e.front = (700001, bundle)
+            e.language = .english
+            e.nativeField = native
+            e.isSearch = search
+            e.keyboardEditingAvailable = true
+            e.view.setSelectedRange(NSRange(location: 7, length: 0))
+            let access = try #require(e.access(e.field, bundleID: bundle, automatic: true, compatibility: .automatic))
+            #expect(EditWindow.budget(for: access) == budget, "\(bundle)")
+            space(c)
+            #expect(e.view.string == "Привет " + tail, "\(bundle)")
+            #expect(e.view.selectedRange() == NSRange(location: 7, length: 0), "\(bundle)")
+            #expect(e.keyboardWrites == (keyboard ? 1 : 0), "\(bundle)")
+            #expect(e.writes + e.keyboardWrites == 1 && c.confirmedEdits == 1, "\(bundle)")
+        }
+    }
+
+    @Test func observationWindowRejectsRevokedPermission() throws {
+        let e = LocalEditor()
+        e.open("Ghbdtn ")
+        let session = EditorSession(editor: e, available: { true }, effectiveAutomatic: { _ in true })
+        let context = try #require(session.focusedContext(automatic: true))
+        let window = EditWindow(session: session, context: context)
+        e.trusted = false
+        #expect(window.settle?(1) == false)
+        #expect(session.string(in: e.field, span: .init(location: 0, length: 6)) == nil)
+        #expect(session.write(kAXValueAttribute, on: e.field, value: "test" as CFString) != .success)
+        #expect(e.reads == 0 && e.revokedAccesses == 0 && e.writes == 0)
     }
 }

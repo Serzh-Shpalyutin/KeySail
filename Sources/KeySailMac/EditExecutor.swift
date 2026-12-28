@@ -14,48 +14,53 @@ final class EditExecutor {
     private(set) var lastWriteStatus = ""
 
     func replace(in context: EditorContext, span: TextSpan, expected: String, with text: String,
-                         startingSelection: TextSpan, finalSelection: TextSpan,
-                         tokenEdit: Bool, limit: Int, onCaretLoss: ((CaretRecovery) -> Void)? = nil) -> SelectionTransaction.Outcome {
+                 startingSelection: TextSpan, finalSelection: TextSpan,
+                 tokenEdit: Bool, limit: Int,
+                 onCaretLoss: ((CaretRecovery) -> Void)? = nil) -> SelectionTransaction.Outcome {
         lastWriteStatus = ""
-        // Remote accessibility trees may acknowledge an edit before updating.
-        // Wait only on a stale observation. Never send the replacement twice.
-        // The original 55 ms included all synchronous AX metadata reads:
-        // slow web renderers could exhaust it before the actual write.
-        // Each phase has its own bounded five observations in the core.
-        let started = ProcessInfo.processInfo.systemUptime
-        func quiet() -> Bool {
-            guard context.access.remote || context.access.plainValue || context.access.verifiedKeyboardSuffix || context.access.systemFilename else { return true }
-            return editor.quiet(since: started)
+
+        let window = EditWindow(session: session, context: context)
+        if let result = replaceValue(in: context, span: span, expected: expected, text: text,
+                                     startingSelection: startingSelection, tokenEdit: tokenEdit, window: window) {
+            return result
         }
+        if let result = replaceKeyboardSuffix(in: context, span: span, expected: expected, text: text,
+            startingSelection: startingSelection, finalSelection: finalSelection, tokenEdit: tokenEdit, window: window) {
+            return result
+        }
+        return replaceSelection(in: context, span: span, expected: expected, text: text,
+            startingSelection: startingSelection, finalSelection: finalSelection, tokenEdit: tokenEdit,
+            limit: limit, window: window, onCaretLoss: onCaretLoss)
+    }
+
+    /// nil means ineligible before any operation. All outcomes, including
+    /// unchanged and unsupported, terminate routing once a transaction starts.
+    private func replaceValue(in context: EditorContext, span: TextSpan, expected: String, text: String,
+                              startingSelection: TextSpan, tokenEdit: Bool,
+                              window: EditWindow) -> SelectionTransaction.Outcome? {
         let webQuery = context.access.inWebArea && context.access.canWriteQuery
-        let deadline = Date().addingTimeInterval(context.access.verifiedKeyboardSuffix || context.access.plainValue || webQuery ? 0.45 : 0.175)
-        let settle: ((Int) -> Bool)? = context.access.delayed ? { milliseconds in
-            guard self.session.sameApplication(context), Date() < deadline else { return false }
-            Thread.sleep(forTimeInterval: Double(milliseconds) / 1000)
-            return self.session.sameApplication(context) && Date() < deadline
-        } : nil
         let search = context.access.canWriteQuery
         if context.access.systemSearch && context.automatic && tokenEdit && startingSelection.length > 0,
-           let settle {
+           let settle = window.settle {
             var issued = false
             let outcome = SearchTransaction.completePrefix(original: expected, replacement: text,
                 selection: startingSelection, editSpan: span,
-                focused: { self.session.sameFocusedElement(context) && self.editor.pointerQuiet(since: started) },
+                focused: { self.session.sameFocusedElement(context) && self.editor.pointerQuiet(since: window.started) },
                 count: { self.session.characterCount(on: context.field) }, selected: { self.session.range(on: context.field) },
                 text: { self.session.string(in: context.field, span: $0, limit: SearchTransaction.limit) },
                 write: { value in
-                    guard quiet(), self.session.sameFocus(context, selection: startingSelection), quiet() else { return }
+                    guard window.quiet(), self.session.sameFocus(context, selection: startingSelection), window.quiet() else { return }
                     issued = true
-                    _ = self.editor.write(kAXValueAttribute, on: context.field, value: value as CFString)
+                    _ = self.session.write(kAXValueAttribute, on: context.field, value: value as CFString)
                 }, collapse: { caret in
-                    guard issued, quiet(), self.session.sameFocusedElement(context), quiet() else { return }
+                    guard issued, window.quiet(), self.session.sameFocusedElement(context), window.quiet() else { return }
                     _ = self.session.setRange(caret, on: context.field)
                 }, settle: settle)
             return issued ? outcome : .unchanged
         }
         let plain = context.access.plainValue && startingSelection.location <= ManualEditPlanner.lookBehind
         if context.automatic, tokenEdit, search || plain, startingSelection.length == 0,
-           span.length == expected.utf16.count, let settle {
+           span.length == expected.utf16.count, let settle = window.settle {
             let maximum = search ? SearchTransaction.limit : ManualEditPlanner.lookBehind
             // No range selection and no keystrokes. If any observation changes,
             // abandon the operation, including when the renderer is still busy.
@@ -75,13 +80,13 @@ final class EditExecutor {
                           self.session.sameFocusedElement(context),
                           self.session.range(on: context.field) == startingSelection,
                           self.session.characterCount(on: context.field) == startingSelection.location,
-                          quiet() else { return }
+                          window.quiet() else { return }
                     issued = true
-                    _ = self.editor.write(kAXValueAttribute, on: context.field, value: value as CFString)
+                    _ = self.session.write(kAXValueAttribute, on: context.field, value: value as CFString)
                 }, collapse: { caret in
                     // No second text write, no simulated keystroke. Restore
                     // only if focus and the absence of user input are still confirmed.
-                    guard issued, quiet(), self.session.sameFocusedElement(context), quiet() else { return }
+                    guard issued, window.quiet(), self.session.sameFocusedElement(context), window.quiet() else { return }
                     _ = self.session.setRange(caret, on: context.field)
                 }, settle: settle)
             if result != .applied || !issued {
@@ -90,12 +95,19 @@ final class EditExecutor {
             }
             return issued ? result : .unchanged
         }
+
+        return nil
+    }
+
+    private func replaceKeyboardSuffix(in context: EditorContext, span: TextSpan, expected: String, text: String,
+                                       startingSelection: TextSpan, finalSelection: TextSpan, tokenEdit: Bool,
+                                       window: EditWindow) -> SelectionTransaction.Outcome? {
         // A remote editor may advertise AXSelectedText and reject the setter.
         // Use the ordinary *keyboard* selection of a verified suffix in that
         // case, with independent count/caret/context checks before delivery.
         // Do not retype over an AX selection, or fall back after an uncertain write.
         if context.automatic, tokenEdit, context.access.verifiedKeyboardSuffix,
-           editor.keyboardEditingAvailable, let settle {
+           editor.keyboardEditingAvailable, let settle = window.settle {
             var ownedSpan = span
             var old = expected
             var new = text
@@ -108,10 +120,10 @@ final class EditExecutor {
                finalSelection == TextSpan(location: ownedSpan.location + new.utf16.count, length: 0) {
                 var stage = VerifiedKeyboardSuffix.Stage.initial
                 let result = VerifiedKeyboardSuffix.run(old: old, new: new, span: ownedSpan,
-                    caret: startingSelection, focused: { self.session.sameFocusedElement(context) && self.editor.pointerQuiet(since: started) },
+                    caret: startingSelection, focused: { self.session.sameFocusedElement(context) && self.editor.pointerQuiet(since: window.started) },
                     count: { self.session.characterCount(on: context.field) }, selection: { self.session.range(on: context.field) },
                     read: { self.session.string(in: context.field, span: $0, limit: 64) },
-                    select: { quiet() && self.editor.keyboardSelectSuffix(ownedSpan.length, pid: context.pid) },
+                    select: { window.quiet() && self.editor.keyboardSelectSuffix(ownedSpan.length, pid: context.pid) },
                     replace: { self.editor.keyboardReplaceSelection(new, pid: context.pid) },
                     collapse: { self.editor.keyboardCollapseRight(pid: context.pid) }, settle: settle, trace: { stage = $0 })
                 if result != .applied {
@@ -127,6 +139,14 @@ final class EditExecutor {
                 return result
             }
         }
+
+        return nil
+    }
+
+    private func replaceSelection(in context: EditorContext, span: TextSpan, expected: String, text: String,
+                                  startingSelection: TextSpan, finalSelection: TextSpan, tokenEdit: Bool,
+                                  limit: Int, window: EditWindow,
+                                  onCaretLoss: ((CaretRecovery) -> Void)?) -> SelectionTransaction.Outcome {
         // Never create a temporary word selection during live search typing.
         if context.automatic && context.access.browserSearch {
             lastWriteStatus = "Редактор не поддерживает безопасную запись поискового запроса."
@@ -189,11 +209,11 @@ final class EditExecutor {
             text: { self.session.string(in: context.field, span: $0, limit: limit) },
             select: { range in
                 guard self.session.sameFocusedElement(context) else { return false }
-                if strict && !quiet() {
+                if strict && !window.quiet() {
                     // A fast next key can arrive after selection. Never write
                     // then. Release only our unchanged, still-owned selection.
                     guard range == startingSelection, range.length == 0,
-                          self.editor.pointerQuiet(since: started),
+                          self.editor.pointerQuiet(since: window.started),
                           self.session.sameFocus(context, selection: ownedSpan),
                           self.session.characterCount(on: context.field) == count,
                           self.session.string(in: context.field, span: ownedSpan, limit: limit) == ownedOriginal,
@@ -214,9 +234,9 @@ final class EditExecutor {
                         guard self.session.characterCount(on: context.field) == count,
                               self.session.range(on: context.field) == ownedSpan,
                               self.session.copy(kAXSelectedTextAttribute, from: context.field) as? String == ownedOriginal,
-                              self.session.sameFocusedElement(context), quiet() else { return false }
+                              self.session.sameFocusedElement(context), window.quiet() else { return false }
                     }
-                    dispatch = self.editor.write(kAXSelectedTextAttribute, on: context.field, value: value as CFString)
+                    dispatch = self.session.write(kAXSelectedTextAttribute, on: context.field, value: value as CFString)
                     return dispatch == .success
                 case .unicode:
                     guard self.insertToken(value, into: context, selected: ownedSpan) else { return false }
@@ -224,7 +244,7 @@ final class EditExecutor {
                     return true
                 }
             },
-            settle: settle, trace: { stage = $0 },
+            settle: window.settle, trace: { stage = $0 },
             documentLength: count,
             currentLength: { self.session.characterCount(on: context.field) },
             selectedText: {
@@ -238,11 +258,12 @@ final class EditExecutor {
         if let onCaretLoss, stage == .caretUnconfirmed, dispatch == .success,
            startingSelection.length == 0, finalSelection.length == 0,
            ownedSpan.location + ownedSpan.length == startingSelection.location,
+           (ownedSpan == span || context.automatic),
            ownedReplacement.hasPrefix(text), ownedReplacement.utf16.count - text.utf16.count <= 5,
            session.sameField(context), session.characterCount(on: context.field) == finalSelection.location,
            session.string(in: context.field, span: .init(location: ownedSpan.location,
                length: ownedReplacement.utf16.count), limit: limit) == ownedReplacement,
-           session.sameFocusedElement(context), editor.quiet(since: started) {
+           session.sameFocusedElement(context), editor.quiet(since: window.started) {
             onCaretLoss(CaretRecovery(count: finalSelection.location,
                                       delimiter: String(ownedReplacement.dropFirst(text.count))))
         }
