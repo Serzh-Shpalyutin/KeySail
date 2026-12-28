@@ -37,7 +37,7 @@ struct WelcomePanel: View {
                 }
             }
             .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 11))
-            appDragCard
+            PermissionAppDragCard()
             Label("Текст обрабатывается локально. Пароли и защищённые поля пропускаются. История набора не сохраняется.", systemImage: "lock.shield")
                 .font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Label("После настройки нажмите на значок KeySail в строке меню. Там находятся функции, пауза и настройки.", systemImage: "menubar.rectangle")
@@ -63,36 +63,6 @@ struct WelcomePanel: View {
             if current != permissions { check() }
         }
         .sheet(isPresented: $showReport) { BugReportPanel() }
-    }
-
-    private var appDragCard: some View {
-        HStack(spacing: 12) {
-            DraggableAppIcon()
-                .frame(width: 44, height: 44)
-                .padding(3)
-                .background(SettingsPalette.canvas, in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                        .foregroundStyle(Color.secondary.opacity(0.55))
-                        .allowsHitTesting(false)
-                }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Перетащите KeySail в список разрешений")
-                    .font(.subheadline.weight(.semibold))
-                Text("Откройте «Универсальный доступ» или «Мониторинг ввода» и перенесите значок в список приложений.")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "arrow.up.right")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 11))
     }
 
     private func check() {

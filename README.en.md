@@ -6,7 +6,7 @@
 
 KeySail is a native macOS menu bar utility that detects text typed in the wrong keyboard layout and corrects it for you. It is built for people who switch between Russian and English throughout the day, without sending their typing to a cloud service.
 
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.8.55-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
+[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.8.56-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
 
 [Installation](#installation) · [Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
 
@@ -70,7 +70,7 @@ Try a simple example in an empty TextEdit document: with the English keyboard se
 
 ## Project status
 
-The current release is **0.8.55**, with improved permission onboarding and window switching. The diagnostics page is available only in developer builds. All 163 automated unit and regression tests passed locally; see the release notes for CI results and compatibility limitations. The initial target is Apple Silicon; development and manual compatibility work have been performed on macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
+The current release is **0.8.56**, with improved permission onboarding and window switching. The diagnostics page is available only in developer builds. All 163 automated unit and regression tests passed locally; see the release notes for CI results and compatibility limitations. The initial target is Apple Silicon; development and manual compatibility work have been performed on macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
 
 Text replacement depends on the capabilities exposed by each application. Browser search fields, web editors, Telegram, Spotlight and Finder are supported through guarded editor-specific paths; compatibility may vary. Automated tests are not a substitute for real keyboard input testing.
 
