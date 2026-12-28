@@ -44,6 +44,23 @@ struct CapitalizationTests {
     }
 
     @Test
+    func spotlightInitialCapitalDoesNotTouchLaterWords() {
+        let planner = CapitalizationPlanner()
+        let lexicon = SystemLexicon()
+        let full = ManualEdit(span: .init(location: 0, length: 4), original: "туув", replacement: "need", target: .english)
+        #expect(planner.queryStart(full, lexicon: lexicon).replacement == "Need")
+        let partial = ManualEdit(span: .init(location: 0, length: 3), original: "туу", replacement: "nee", target: .english)
+        #expect(planner.queryStart(partial, lexicon: lexicon).replacement == "Nee")
+        let russian = ManualEdit(span: .init(location: 0, length: 6), original: "ghbdtn", replacement: "привет", target: .russian)
+        #expect(planner.queryStart(russian, lexicon: lexicon).replacement == "Привет")
+        #expect(planner.queryStart(full, lexicon: lexicon, exclusions: ["need"]) == full)
+        let later = ManualEdit(span: .init(location: 6, length: 4), original: "туув", replacement: "need", target: .english)
+        #expect(planner.queryStart(later, lexicon: lexicon) == later)
+        let styled = ManualEdit(span: .init(location: 0, length: 6), original: "шЗрщту", replacement: "iPhone", target: .english)
+        #expect(planner.queryStart(styled, lexicon: lexicon) == styled)
+    }
+
+    @Test
     func combinesExistingEdit() {
         let planner = CapitalizationPlanner()
         let lexicon = SystemLexicon()

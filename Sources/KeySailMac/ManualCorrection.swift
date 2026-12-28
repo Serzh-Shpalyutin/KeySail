@@ -1024,7 +1024,18 @@ public final class ManualCorrectionController: ObservableObject {
         }
         let wordEdit = layout ?? spelling
         var casing = wordEdit
-        if !context.access.layoutOnly && effectiveAutomatic(.capitalization) {
+        let spotlight = context.access.systemSearch && EditorAccess.spotlight(context.bundleID)
+        if spotlight && effectiveAutomatic(.capitalization) {
+            let protectedWords = exclusions(in: .english).union(exclusions(in: .russian))
+            if let wordEdit {
+                // No second edit or second sound: the correction owns both
+                // the layout change and the initial capital.
+                casing = capitalizationPlanner.queryStart(wordEdit, lexicon: userLexicon, exclusions: protectedWords)
+            } else if let capital = capitalizationPlanner.completedWord(suffix, start: start, cursor: cursor,
+                       lexicon: userLexicon, exclusions: protectedWords, undone: protected), capital.span.location == 0 {
+                casing = capital
+            }
+        } else if !context.access.layoutOnly && effectiveAutomatic(.capitalization) {
             let protectedWords = exclusions(in: .english).union(exclusions(in: .russian))
             casing = capitalizationPlanner.completedWord(suffix, start: start, cursor: cursor,
                 lexicon: userLexicon, exclusions: protectedWords, undone: protected, priorEdit: wordEdit)
@@ -1074,7 +1085,10 @@ public final class ManualCorrectionController: ObservableObject {
                     source: source, lexicon: self.userLexicon, exclusions: self.exclusions(in: source),
                     undone: self.protectedRange(in: current)) else { return }
             guard self.editor.language == source else { return }
-            self.apply(edit, in: current, automatic: true, early: true)
+            let correction = current.access.systemSearch && EditorAccess.spotlight(current.bundleID) &&
+                self.effectiveAutomatic(.capitalization) ? self.capitalizationPlanner.queryStart(edit,
+                    lexicon: self.userLexicon, exclusions: self.exclusions(in: .english).union(self.exclusions(in: .russian))) : edit
+            self.apply(correction, in: current, automatic: true, early: true)
         }
     }
 
@@ -1302,7 +1316,8 @@ public final class ManualCorrectionController: ObservableObject {
                     compatibility: appPolicy.compatibility(in: bundle)),
               let selection = range(on: field), !editor.secure else { return nil }
         if access.queryOnly {
-            guard effectiveAutomatic(.layout), (0...SearchTransaction.limit).contains(selection.location),
+            guard effectiveAutomatic(.layout) || (access.systemSearch && EditorAccess.spotlight(bundle) && effectiveAutomatic(.capitalization)),
+                  (0...SearchTransaction.limit).contains(selection.location),
                   selection.length <= SearchTransaction.limit - selection.location else { return nil }
             // Omniboxes and search boxes select completion text as the user
             // types. Capture its start on the physical Space, but never

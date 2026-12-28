@@ -46,6 +46,21 @@ public struct CapitalizationPlanner: Sendable {
         return edit
     }
 
+    /// Search requests are not prose. Capitalize only the first token of
+    /// a confirmed Spotlight query. An already-approved layout edit may
+    /// be a partial word, so fold the initial capital into that same edit.
+    public func queryStart(_ edit: ManualEdit, lexicon: some Lexicon, exclusions: Set<String> = []) -> ManualEdit {
+        let word = edit.replacement
+        let lower = word.lowercased()
+        guard edit.span.location == 0, let first = word.first, first.isLowercase,
+              word.allSatisfy(\.isLetter), word.dropFirst().allSatisfy(\.isLowercase),
+              !ShortWordPolicy.protected(lower), !exclusions.contains(lower),
+              !lexicon.isCustomWord(lower, in: edit.target) else { return edit }
+        let replacement = first.uppercased() + String(word.dropFirst())
+        guard replacement.utf16.count == word.utf16.count else { return edit }
+        return ManualEdit(span: edit.span, original: edit.original, replacement: replacement, target: edit.target)
+    }
+
     public func completedWord(_ suffix: String, start: Int, cursor: Int,
                               lexicon: some Lexicon, exclusions: Set<String> = [],
                               undone: TextSpan? = nil, priorEdit: ManualEdit? = nil, capitalizeAtStart: Bool = true) -> ManualEdit? {
