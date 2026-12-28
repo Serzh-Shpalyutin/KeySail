@@ -22,59 +22,37 @@ struct AppExceptionsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Приложения").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        Spacer()
-                        Menu {
-                            ForEach(running) { app in
-                                Button(app.name) { add(app.id, app.name) }
-                            }
-                            Divider()
-                            Button("Выбрать приложение…") { chooseFile = true }
-                        } label: { Label("Добавить", systemImage: "plus") }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(manual.appExceptions) { app in
+                        Button { selectedID = app.id; error = nil } label: {
+                            if app.id == selectedID { Label(app.name, systemImage: "checkmark") }
+                            else { Text(app.name) }
+                        }
                     }
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(manual.appExceptions) { app in
-                                Button {
-                                    selectedID = app.id
-                                    error = nil
-                                } label: {
-                                    HStack(spacing: 9) {
-                                        appIcon(app.id)
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(app.name).font(.subheadline.weight(.medium)).lineLimit(2)
-                                            Text(app.disabled.count == AppFeature.allCases.count ? "Всё отключено" : "\(app.disabled.count) отключено")
-                                                .font(.caption2).foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                    }
-                                    .padding(8)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(selectedID == app.id ? Color.accentColor.opacity(0.17) : Color.clear,
-                                                in: RoundedRectangle(cornerRadius: 7))
-                                }.buttonStyle(.plain)
-                                    .accessibilityLabel(app.name)
-                                    .accessibilityAddTraits(selectedID == app.id ? .isSelected : [])
-                            }
-                        }.padding(4)
-                    }.background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
-                    Button(role: .destructive) {
-                        guard let selected else { return }
-                        manual.removeAppException(selected.id)
-                        selectedID = manual.appExceptions.first?.id
-                    } label: { Label("Удалить настройки", systemImage: "minus.circle") }
-                        .buttonStyle(.borderless).disabled(selected == nil)
-                }.frame(width: 174)
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                } label: {
+                    HStack(spacing: 7) {
+                        if let app = selected { appIcon(app.id) }
+                        Text(selected?.name ?? "Выбрать приложение").lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                }.frame(maxWidth: .infinity).accessibilityLabel("Выбрать приложение")
+                    .disabled(manual.appExceptions.isEmpty)
+                Menu {
+                    ForEach(running) { app in Button(app.name) { add(app.id, app.name) } }
+                    Divider()
+                    Button("Выбрать приложение…") { chooseFile = true }
+                } label: { Label("Добавить", systemImage: "plus") }.fixedSize()
+                Button(role: .destructive) {
+                    guard let selected else { return }
+                    manual.removeAppException(selected.id)
+                    selectedID = manual.appExceptions.first?.id
+                } label: { Image(systemName: "minus.circle") }
+                    .buttonStyle(.borderless).disabled(selected == nil).accessibilityLabel("Удалить настройки")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
                     if let app = selected {
-                        Text(app.name).font(.headline)
                         Picker("Совместимость", selection: Binding(
                             get: { selected?.compatibility ?? .automatic },
                             set: { manual.setCompatibility($0, for: app.id) }
@@ -84,39 +62,31 @@ struct AppExceptionsPanel: View {
                             Text("Расширенная").tag(EditorCompatibility.enhanced)
                         }.pickerStyle(.segmented).labelsHidden()
                         Text(modeHint(app.compatibility ?? .automatic))
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if app.disabled.count == AppFeature.allCases.count {
-                            Text("Все функции отключены. Чтобы разрешить обработку, сними нужные галочки.")
-                                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                        }
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Divider()
-                        Text("Галочка означает, что функция отключена").font(.caption).foregroundStyle(.secondary)
                         HStack {
-                            Button("Отключить всё") { manual.setAppException(app.id, disabled: Set(AppFeature.allCases)) }
-                                .controlSize(.small)
-                            Button("Снять ограничения") { manual.setAppException(app.id, disabled: []) }
-                                .controlSize(.small)
+                            Text("Отключённые функции").font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Отключить всё") { manual.setAppException(app.id, disabled: Set(AppFeature.allCases)) }.controlSize(.small)
+                            Button("Снять ограничения") { manual.setAppException(app.id, disabled: []) }.controlSize(.small)
                         }
-                        Divider()
-                        ForEach(AppFeature.allCases, id: \.self) { feature in
-                            Toggle(title(feature), isOn: Binding(
-                                get: { manual.appExceptions.first { $0.id == app.id }?.disabled.contains(feature) == true },
-                                set: { value in
-                                    guard var current = manual.appExceptions.first(where: { $0.id == app.id })?.disabled else { return }
-                                    if value { current.insert(feature) } else { current.remove(feature) }
-                                    manual.setAppException(app.id, disabled: current)
-                                }
-                            )).toggleStyle(.checkbox)
-                        }
-                        Spacer(minLength: 0)
+                        VStack(alignment: .leading, spacing: 9) {
+                            ForEach(AppFeature.allCases, id: \.self) { feature in
+                                Toggle(title(feature), isOn: Binding(
+                                    get: { manual.appExceptions.first { $0.id == app.id }?.disabled.contains(feature) == true },
+                                    set: { value in
+                                        guard var current = manual.appExceptions.first(where: { $0.id == app.id })?.disabled else { return }
+                                        if value { current.insert(feature) } else { current.remove(feature) }
+                                        manual.setAppException(app.id, disabled: current)
+                                    }
+                                )).toggleStyle(.checkbox)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12).background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 9))
                     } else {
-                        Spacer()
-                        Text("Выбери приложение слева или добавь новое.").foregroundStyle(.secondary)
-                        Spacer()
+                        Text("Добавь приложение, чтобы настроить исключения.").font(.caption).foregroundStyle(.secondary)
                     }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if let error { Label(error, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange) }
             Label("Защищённые поля, менеджеры паролей и терминалы пропускаются всегда.", systemImage: "lock.shield")
@@ -161,8 +131,8 @@ struct AppExceptionsPanel: View {
         let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
         return Group {
             if let url { Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().aspectRatio(contentMode: .fit) }
-            else { Image(systemName: "app.dashed").font(.system(size: 24)).foregroundStyle(.secondary) }
-        }.frame(width: 30, height: 30)
+            else { Image(systemName: "app.dashed").font(.system(size: 15)).foregroundStyle(.secondary) }
+        }.frame(width: 17, height: 17)
     }
 
     private func title(_ feature: AppFeature) -> String {

@@ -16,7 +16,7 @@ struct ShortcutPanel: View {
     private var candidate: ShortcutChord? { ShortcutChord(keyCode: keyCode, modifiers: modifiers) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 8) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Действия с текстом").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
@@ -38,14 +38,14 @@ struct ShortcutPanel: View {
                     ForEach(ShortcutModifiers.ordered, id: \.0) { item in
                         Toggle(item.1, isOn: Binding(get: { modifiers.contains(item.0) },
                             set: { value in if value { modifiers.insert(item.0) } else { modifiers.remove(item.0) }; error = nil }))
-                            .toggleStyle(.button)
+                            .toggleStyle(.button).controlSize(.small)
                             .accessibilityLabel(modifierName(item.0))
                     }
                     Text("+").foregroundStyle(.secondary)
                     Picker("Клавиша", selection: $keyCode) {
                         ForEach(ShortcutKey.choices) { key in Text(key.title).tag(key.code) }
-                    }.labelsHidden().frame(width: 95)
-                    Spacer()
+                    }.labelsHidden().frame(width: 65)
+                    Spacer(minLength: 4)
                     if !action.required {
                         Button("Удалить") { error = manual.setShortcut(action, chord: nil) }
                             .disabled(manual.shortcutBindings[action] == nil || recording)
@@ -53,7 +53,7 @@ struct ShortcutPanel: View {
                     Button("Сохранить") {
                         guard let candidate else { return }
                         error = manual.setShortcut(action, chord: candidate)
-                    }.buttonStyle(.borderedProminent).disabled(candidate == nil || recording)
+                    }.buttonStyle(.borderedProminent).controlSize(.small).disabled(candidate == nil || recording)
                 }
                 if recording {
                     Label("Нажми сочетание с двумя модификаторами. Esc — отмена.", systemImage: "keyboard")
@@ -104,7 +104,7 @@ struct ShortcutPanel: View {
                 } else { Text("Не задано").font(.caption).foregroundStyle(.secondary) }
                 Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .padding(.horizontal, 10).padding(.vertical, 5)
             .background(action == item ? Color.accentColor.opacity(0.14) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 6))
         }.buttonStyle(.plain)

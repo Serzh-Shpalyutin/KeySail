@@ -175,10 +175,14 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             let controller = NSHostingController(rootView: SettingsPanel(manual: manual))
             window = NSWindow(contentViewController: controller)
             window.title = "Настройки KeySail"
-            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 852, height: 620))
-            window.minSize = NSSize(width: 760, height: 560)
+            window.setContentSize(NSSize(width: 700, height: 550))
+            window.minSize = NSSize(width: 660, height: 510)
             window.center()
             settingsWindow = window
         }
