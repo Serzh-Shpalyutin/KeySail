@@ -1,0 +1,46 @@
+import AVFoundation
+import Foundation
+
+/// A separate local preference: no microphone, system volume change, or history.
+struct FeedbackPreferences {
+    private let defaults: UserDefaults
+    private let key = "keysail.feedback.sound.v1"
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    var enabled: Bool {
+        get { (defaults.object(forKey: key) as? Bool) ?? true }
+        nonmutating set { defaults.set(newValue, forKey: key) }
+    }
+}
+
+/// Preloaded, short original sound. A small voice pool prevents playback
+/// from blocking the input event handler or cutting off nearby corrections.
+@MainActor
+final class CorrectionFeedback {
+    private var players: [AVAudioPlayer] = []
+    private var next = 0
+
+    init(url: URL? = Bundle.main.url(forResource: "Correction", withExtension: "wav")) {
+        guard let url else { return }
+        for _ in 0..<3 {
+            guard let player = try? AVAudioPlayer(contentsOf: url) else { break }
+            player.volume = 0.72
+            player.prepareToPlay()
+            players.append(player)
+        }
+    }
+
+    var available: Bool { !players.isEmpty }
+    func play() {
+        guard !players.isEmpty else { return }
+        let index = players.firstIndex { !$0.isPlaying } ?? next
+        let player = players[index]
+        if player.isPlaying { player.stop() }
+        player.currentTime = 0
+        player.play()
+        next = (index + 1) % players.count
+    }
+
+    func stop() {
+        for player in players { player.stop(); player.currentTime = 0 }
+    }
+}

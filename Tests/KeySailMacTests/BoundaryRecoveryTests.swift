@@ -195,6 +195,31 @@ struct BoundaryRecoveryTests {
         #expect(e.view.string == "https://туув " && e.writes == 1)
     }
 
+    @Test func successSoundOnlyForConfirmedCorrectionsAndHonorsMute() throws {
+        let e = LocalEditor()
+        var sounds = 0
+        let c = ManualCorrectionController(editor: e, model: try requireModel(),
+            features: AppFeature.automaticFeatures, onSuccessfulEdit: { sounds += 1 })
+        e.open("туув ")
+        e.behavior = .refuses
+        space(c)
+        #expect(sounds == 0 && c.confirmedEdits == 0)
+        e.behavior = .accepts
+        e.open("туув ")
+        space(c)
+        #expect(sounds == 1 && c.confirmedEdits == 1)
+        e.open("туув ")
+        e.language = .russian
+        c.setSoundEnabled(false)
+        space(c)
+        #expect(sounds == 1 && c.confirmedEdits == 2)
+        c.setSoundEnabled(true)
+        e.open("туув ")
+        e.language = .russian
+        space(c)
+        #expect(sounds == 2 && c.confirmedEdits == 3)
+    }
+
     @Test func centralSearchValueResetKeepsCaretAfterReplacementAndSpace() throws {
         let e = LocalEditor()
         let c = try controller(e)

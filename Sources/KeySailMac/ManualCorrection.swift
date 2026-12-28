@@ -39,6 +39,11 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var firstLetterInputReady = false
     @Published public private(set) var spellingEnabled = false
     @Published public private(set) var spellingMessage = ""
+    @Published public private(set) var soundEnabled = true
+    public var soundAvailable: Bool { correctionFeedback?.available == true }
+    private let feedbackPreferences = FeedbackPreferences()
+    private var correctionFeedback: CorrectionFeedback?
+    private var successfulFeedback: @MainActor () -> Void = {}
     @Published public private(set) var learningEnabled = false
     @Published public private(set) var learnedCount = 0
     @Published public private(set) var frequencyModelAvailable = false
@@ -123,8 +128,10 @@ public final class ManualCorrectionController: ObservableObject {
         let readLimit: Int
     }
 
-    init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>) {
+    init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
+         onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
+        successfulFeedback = onSuccessfulEdit
         automaticPlanner = AutomaticEditPlanner(model: model)
         spellingPlanner = SpellingPlanner(model: model)
         frequencyModelAvailable = model != nil
@@ -141,6 +148,10 @@ public final class ManualCorrectionController: ObservableObject {
         let model = url.flatMap { try? FrequencyLanguageModel(contentsOf: $0) }
         self.init(editor: MacEditorEnvironment(), model: model, features: [])
         persistFeaturePreferences = true
+        soundEnabled = feedbackPreferences.enabled
+        let feedback = CorrectionFeedback()
+        correctionFeedback = feedback
+        successfulFeedback = { [weak feedback] in feedback?.play() }
         learningEnabled = learned.enabled
         learnedCount = learned.count
         refreshVocabulary()
@@ -251,6 +262,19 @@ public final class ManualCorrectionController: ObservableObject {
         return automaticPlanner.completedWord(suffix, start: 0, cursor: suffix.utf16.count,
             source: source, lexicon: userLexicon, exclusions: exclusions(in: source),
             contextExclusions: exclusions(in: source.opposite))?.replacement
+    }
+
+    public func setSoundEnabled(_ value: Bool) {
+        soundEnabled = value
+        if persistFeaturePreferences { feedbackPreferences.enabled = value }
+        if !value { correctionFeedback?.stop() }
+    }
+
+    public func previewSound() { correctionFeedback?.play() }
+
+    private func signalSuccessfulEdit() {
+        guard soundEnabled else { return }
+        successfulFeedback()
     }
 
     public func setLearningEnabled(_ value: Bool) {
@@ -692,6 +716,9 @@ public final class ManualCorrectionController: ObservableObject {
             return nil
         }
         initialStatus = "Заглавная передана с первой клавишей"
+        // The event tap will deliver the modified physical key before the
+        // main actor plays feedback; never perform audio work in its callback.
+        Task { @MainActor [weak self] in self?.signalSuccessfulEdit() }
         return uppercase
     }
 
@@ -1176,6 +1203,7 @@ public final class ManualCorrectionController: ObservableObject {
         message = caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
             ? "Автоматически исправлено слово. Отмена: \(shortcutText(.undo)) (10 секунд)."
             : "Раскладка текста исправлена. Отмена: \(shortcutText(.undo)) (10 секунд)."
+        signalSuccessfulEdit()
     }
 
     func undo() {
@@ -1207,6 +1235,7 @@ public final class ManualCorrectionController: ObservableObject {
             }
         }
         message = "Исправление отменено."
+        signalSuccessfulEdit()
     }
 
     private func reject(_ reason: String) {

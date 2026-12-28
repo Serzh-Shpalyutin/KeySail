@@ -84,6 +84,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         toggle("Перевод выделенного текста", action: #selector(toggleTranslation), checked: manual.translationEnabled, available: manual.trusted && manual.translationSupportedOS)
         toggle("Горячие клавиши", action: #selector(toggleManual), checked: manual.enabled, available: manual.trusted)
         toggle("Обучение на отменах", action: #selector(toggleLearning), checked: manual.learningEnabled)
+        toggle("Звук исправления", action: #selector(toggleSound), checked: manual.soundEnabled,
+               available: manual.soundAvailable)
         menu.addItem(.separator())
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings(_:)), keyEquivalent: "")
         settings.target = self
@@ -116,6 +118,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     @objc private func toggleTranslation() { manual.setTranslationEnabled(!manual.translationEnabled) }
     @objc private func toggleManual() { manual.setEnabled(!manual.enabled) }
     @objc private func toggleLearning() { manual.setLearningEnabled(!manual.learningEnabled) }
+    @objc private func toggleSound() { manual.setSoundEnabled(!manual.soundEnabled) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
     @objc private func showSettings(_ sender: Any?) {
@@ -240,6 +243,19 @@ private struct SettingsPanel: View {
                             divider
                             Text(manual.automaticMessage).font(.caption).foregroundStyle(.secondary).padding(12)
                         }
+                    }
+                    section("Обратная связь", icon: "speaker.wave.2") {
+                        setting("Звук исправления",
+                                detail: "Мягкий двойной щелчок при успешном действии",
+                                value: Binding(get: { manual.soundEnabled }, set: manual.setSoundEnabled),
+                                available: manual.soundAvailable)
+                        HStack {
+                            Spacer()
+                            Button("Прослушать") { manual.previewSound() }
+                                .controlSize(.small)
+                                .disabled(!manual.soundAvailable)
+                                .accessibilityLabel("Прослушать звук исправления")
+                        }.padding(.horizontal, 13).padding(.bottom, 10)
                     }
                     section("Горячие клавиши", icon: "command") {
                         setting("Ручное исправление и отмена",
