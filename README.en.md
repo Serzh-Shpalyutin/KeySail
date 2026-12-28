@@ -8,9 +8,31 @@ KeySail is a native macOS menu bar utility that detects text typed in the wrong 
 
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.8.54-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
 
-[Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
+[Installation](#installation) · [Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
 
 [Русский язык](README.md)
+
+## Installation
+
+**[Download KeySail for macOS (Apple Silicon)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)**
+
+Open the DMG, drag KeySail into Applications, quit other keyboard layout switchers and launch KeySail.
+
+### If macOS blocks KeySail on first launch
+
+> [!IMPORTANT]
+> KeySail is free and uses an ad-hoc signature, without Apple notarization. On first launch, macOS may say that Apple could not check the app for malicious software. This means Apple has not verified the app; it does not mean malware was detected.
+>
+> Continue only if you downloaded the DMG from the official Releases page and checked its SHA-256 against the accompanying checksum file.
+
+1. Click Done in the warning dialog.
+2. Open System Settings → Privacy & Security.
+3. Scroll to Security and click Open Anyway next to KeySail. The button is available for about an hour after the attempted launch.
+4. Confirm and enter your Mac password if prompted.
+
+macOS remembers the exception for that build. Do not disable Gatekeeper, SIP or other system protections. An update may require approval again. Do not follow these steps for warnings about a damaged app or detected malware.
+
+[Official Apple instructions](https://support.apple.com/en-us/102445).
 
 ## Features
 
@@ -27,10 +49,6 @@ KeySail is a native macOS menu bar utility that detects text typed in the wrong 
 | Subtle feedback | An optional soft keyboard sound confirms a successful correction. |
 
 ## Getting started
-
-**[Download KeySail for macOS (Apple Silicon)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)**
-
-Open the DMG, drag KeySail into Applications and launch it. This release is not notarized by Apple; see the distribution notes below.
 
 KeySail lives in the macOS menu bar. Click its icon to access quick settings, pause the utility, or open the full settings window.
 
