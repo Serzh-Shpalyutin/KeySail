@@ -250,6 +250,8 @@ private struct SettingsPanel: View {
                                 value: Binding(get: { manual.soundEnabled }, set: manual.setSoundEnabled),
                                 available: manual.soundAvailable)
                         HStack {
+                            Link("Запись Mechvibes · CC BY 4.0", destination: URL(string: "https://mechvibes.com")!)
+                                .font(.caption2).foregroundStyle(.secondary)
                             Spacer()
                             Button("Прослушать") { manual.previewSound() }
                                 .controlSize(.small)
