@@ -20,7 +20,7 @@ public final class ManualCorrectionController: ObservableObject {
     public var translationSupportedOS: Bool { LocalTranslation.supportedOS }
     @Published public private(set) var enabled = false
     @Published public private(set) var message = "Ручной режим выключен."
-    @Published public private(set) var trusted = AXIsProcessTrusted()
+    @Published public private(set) var trusted: Bool
     @Published public private(set) var automaticEnabled = false
     @Published public private(set) var automaticMessage = "Автоматический режим выключен."
     @Published public private(set) var automaticStatus = "Ожидание ввода"
@@ -30,7 +30,9 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var boundariesReceived = 0
     @Published public private(set) var confirmedEdits = 0
     private let editor: any EditorEnvironment
-    private let input = InputMonitor()
+    private let input: InputMonitor
+    private let permissions: PermissionMonitor
+    private let diagnostics: DiagnosticsService
     private let model: FrequencyLanguageModel?
     public var spellingStatistics: SpellingStatistics { coordinator.spellingStatistics }
     private lazy var coordinator = CorrectionCoordinator(
@@ -84,9 +86,13 @@ public final class ManualCorrectionController: ObservableObject {
 
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
          defaults: UserDefaults? = nil, diagnosticDelay: Duration = .seconds(8),
-         registration: InputRegistration? = nil, onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
+         registration: InputRegistration? = nil, input: InputMonitor = InputMonitor(),
+         permissions: PermissionMonitor = PermissionMonitor(), onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.registration = registration ?? InputRegistration(defaults: defaults ?? .standard)
+        self.input = input
+        self.permissions = permissions
         self.editor = editor
+        trusted = editor.trusted
         diagnostics = DiagnosticsService(delay: diagnosticDelay)
         state = FeatureState(defaults: defaults)
         feedback = FeedbackService(onSuccessfulEdit: onSuccessfulEdit)
@@ -262,7 +268,9 @@ public final class ManualCorrectionController: ObservableObject {
 
     /// Checkmarks continue to display the user's choices while input is paused.
     public func featureSelected(_ feature: AppFeature) -> Bool {
-        (isPaused ? state.pausedSelection : runtimeSelection).contains(feature)
+        if isPaused { return state.pausedSelection.contains(feature) }
+        if !trusted, let desired = state.desired { return desired.contains(feature) }
+        return runtimeSelection.contains(feature)
     }
 
     public func pauseFunctions(for period: PausePeriod) {
@@ -312,23 +320,42 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func refreshPermission() {
-        trusted = editor.trusted
+        let previous = permissions.previous
+        let current = permissions.sample(trusted: editor.trusted)
+        trusted = current.trusted
         if let deadline = pausedUntil {
             if deadline <= Date() { resumeFunctions() }
             return
         }
-        // A transient permission/AX failure must not change user preferences.
-        // Every operation checks live trust and secure-input before reading or writing.
         if !trusted {
-            diagnostics.cancel()
-            resetInputContext()
-            cancelTranslation()
-            input.stopTap()
-            firstLetterInputReady = false
+            if registration.active || recordingShortcut || input.connected {
+                disable()
+            } else {
+                resetInputContext()
+                diagnostics.cancel()
+                cancelTranslation()
+            }
+            monitorStatus = "Системный доступ недоступен"
         } else {
-            restorePreferredFeatures()
+            // Accessibility authorizes the main observer independently of
+            // the optional listen-only witness. Rebind only the input side.
+            if let previous, previous.trusted, previous.passive != current.passive {
+                resetInputContext()
+                cancelTranslation()
+                diagnostics.cancel()
+                input.stopTap()
+                firstLetterInputReady = false
+                if input.connected { restartBoundaryMonitorIfNeeded() }
+            }
+            if !recordingShortcut { restorePreferredFeatures() }
             configureInputTap()
         }
+        watchPermissionsIfNeeded()
+    }
+
+    private func watchPermissionsIfNeeded() {
+        guard !isPaused, state.desired?.isEmpty == false else { return }
+        permissions.watch(editor: editor) { [weak self] in self?.refreshPermission() }
     }
 
     private func restorePreferredFeatures() {
@@ -338,18 +365,22 @@ public final class ManualCorrectionController: ObservableObject {
     private func activate(_ desired: Set<AppFeature>) {
         if desired.contains(.manualLayout), !enabled { startRegistration() }
         guard enabled else { return }
-        if desired.contains(.layout), !automaticEnabled { setAutomaticEnabled(true) }
-        if desired.contains(.early), !earlyEnabled { setEarlyEnabled(true) }
-        if desired.contains(.spelling), !spellingEnabled { setSpellingEnabled(true) }
-        if desired.contains(.capitalization), !capitalizationEnabled { setCapitalizationEnabled(true) }
-        if desired.contains(.substitution), !substitutionEnabled { setSubstitutionEnabled(true) }
+        let needsObserver = !desired.isDisjoint(with: [.layout, .substitution, .capitalization])
+            || (desired.contains(.spelling) && frequencyModelAvailable)
+        if needsObserver, ensureBoundaryMonitor() {
+            if desired.contains(.layout), !automaticEnabled { setAutomaticEnabled(true) }
+            if desired.contains(.early), !earlyEnabled { setEarlyEnabled(true) }
+            if desired.contains(.spelling), !spellingEnabled { setSpellingEnabled(true) }
+            if desired.contains(.capitalization), !capitalizationEnabled { setCapitalizationEnabled(true) }
+            if desired.contains(.substitution), !substitutionEnabled { setSubstitutionEnabled(true) }
+        }
         if desired.contains(.caseChange), !caseEnabled { setCaseEnabled(true) }
         if desired.contains(.translation), !translationEnabled { setTranslationEnabled(true) }
     }
 
     public func requestPermission() {
         // User navigates to the system control and grants access themselves.
-        trusted = editor.trusted
+        refreshPermission()
         if !trusted {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
@@ -405,6 +436,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func endShortcutRecording() -> Bool {
+        if recordingShortcut, registration.active, !editor.trusted {
+            refreshPermission()
+            return false
+        }
         if registration.endRecording(features: runtimeSelection) { return true }
         disable()
         return false
@@ -418,10 +453,13 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         guard !enabled, !recordingShortcut else { return }
-        guard editor.trusted else { refreshPermission(); message = "Сначала предоставь универсальный доступ."; return }
-        trusted = true
+        trusted = permissions.sample(trusted: editor.trusted).trusted
+        guard trusted else { message = "Сначала предоставь универсальный доступ."; return }
         startRegistration()
-        if enabled { restorePreferredFeatures() }
+        if enabled {
+            restorePreferredFeatures()
+            watchPermissionsIfNeeded()
+        }
     }
 
     private func startRegistration() {
@@ -452,6 +490,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     private func foregroundChanged() {
+        guard editor.trusted else { refreshPermission(); return }
         resetInputContext()
         cancelTranslation()
         guard editor.front?.pid != ProcessInfo.processInfo.processIdentifier else { return }
@@ -646,7 +685,8 @@ public final class ManualCorrectionController: ObservableObject {
     private func configureInputTap() {
         guard input.connected, editor.trusted else { return }
         if capitalizationEnabled && input.readyForInitial { return }
-        input.configureTap(capitalize: capitalizationEnabled, initial: { [weak self] pid, bundle, code in
+        input.configureTap(capitalize: capitalizationEnabled, passiveAllowed: permissions.passiveAllowed,
+                           initial: { [weak self] pid, bundle, code in
             self?.initialBeforeInput(pid, bundle, code)
         }, witness: { [weak self] in self?.checkMonitorDelivery() },
         recovery: { [weak self] active in
@@ -745,9 +785,12 @@ public final class ManualCorrectionController: ObservableObject {
     private func ensureBoundaryMonitor() -> Bool {
         // Undo is mandatory for each automatic mode. Share one observer.
         if !enabled { setEnabled(true) }
-        guard enabled, trusted else { return false }
+        guard enabled, trusted, editor.trusted, !recordingShortcut else { return false }
         if input.connected { return true }
-        guard input.connect({ [weak self] in self?.handleBoundary($0) }) else { return false }
+        guard input.connect({ [weak self] in self?.handleBoundary($0) }) else {
+            monitorStatus = "Наблюдатель недоступен"
+            return false
+        }
         configureInputTap()
         monitorStatus = "Наблюдатель подключён, ожидается пробел"
         _ = SystemLexicon().status(of: "hello", in: .english)
@@ -757,7 +800,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func restartBoundaryMonitorIfNeeded() {
         input.observed()
-        guard enabled, boundaryEnabled, AXIsProcessTrusted() else { return }
+        guard enabled, boundaryEnabled, editor.trusted, !isPaused, !recordingShortcut else { return }
         guard input.connect({ [weak self] in self?.handleBoundary($0) }) else {
             monitorStatus = !input.connected ? "Наблюдатель недоступен" : "Переподключение не удалось, прежний наблюдатель сохранён"
             return
@@ -801,10 +844,11 @@ public final class ManualCorrectionController: ObservableObject {
 
     func handleBoundary(_ boundary: WordBoundaryMonitor.Boundary) {
         guard !isPaused, boundaryEnabled, enabled, !translating, !recordingShortcut else { return }
+        guard editor.trusted else { refreshPermission(); return }
         if case .began = boundary {
             feedback.boundary()
             input.observed()
-            if editor.trusted, allowedAutomaticContext() { monitorStatus = "Пробел получен" }
+            if allowedAutomaticContext() { monitorStatus = "Пробел получен" }
         }
         if case .pointerChanged = boundary {
             feedback.reset()
@@ -825,8 +869,9 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func disable() {
+        permissions.stop()
         diagnostics.cancel()
-        feedback.reset()
+        resetInputContext()
         // Runtime cleanup (quit / hotkey failure) is not a user's choice.
         // setEnabled(false) persists an explicit master toggle separately.
         let wasSuspending = state.suspending
@@ -836,13 +881,11 @@ public final class ManualCorrectionController: ObservableObject {
         setCaseEnabled(false)
         setTranslationEnabled(false)
         substitutionEnabled = false
-        input.stopTap()
         firstLetterInputReady = false
         capitalizationEnabled = false
         spellingEnabled = false
         spellingMessage = ""
         stopAutomatic()
-        undoManager.clear()
         enabled = false
         message = "Ручной режим выключен."
     }
@@ -945,7 +988,6 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     @Published public private(set) var browserTestStatus = "Тест поля: откройте нужное поле ввода в течение 8 секунд."
-    private let diagnostics: DiagnosticsService
 
     public func testBrowserSearch() {
         guard !isPaused, !recordingShortcut else { return }

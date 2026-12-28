@@ -5,6 +5,19 @@ import Testing
 @testable import KeySailMac
 
 @MainActor
+private final class FixtureTap: InputTap {
+    let witnessOnly: Bool
+    var active = true
+    let witness: () -> Void
+    init(_ passive: Bool, _ witness: @escaping () -> Void) {
+        witnessOnly = passive
+        self.witness = witness
+    }
+    func reset() {}
+    func stop() { active = false }
+}
+
+@MainActor
 private final class RegistrationFixture: RegisteredShortcuts {
     let suite = "local.keysail.test.registration." + UUID().uuidString
     lazy var defaults = UserDefaults(suiteName: suite)!
@@ -17,6 +30,21 @@ private final class RegistrationFixture: RegisteredShortcuts {
     var rejectInstall = false
     var conflict: HotKeys.Failure?
     var free = true
+    var listen = true
+    var rejectMonitor = false
+    var subscriptions: [InputMonitor.Receive] = []
+    var removed = 0
+    var taps: [FixtureTap] = []
+    var interval = Duration.seconds(30)
+    lazy var input = InputMonitor(subscribe: { [unowned self] receive in
+        subscriptions.append(receive)
+        guard !rejectMonitor else { return nil }
+        return { [weak self] in self?.removed += 1 }
+    }, makeTap: { [unowned self] passive, _, witness, _ in
+        let tap = FixtureTap(passive, witness)
+        taps.append(tap)
+        return tap
+    })
 
     lazy var registration = InputRegistration(defaults: defaults, center: center,
         canRegister: { [unowned self] _, _ in free },
@@ -45,7 +73,8 @@ private final class RegistrationFixture: RegisteredShortcuts {
     func controller(_ features: Set<AppFeature>) -> ManualCorrectionController {
         preferences.save(features)
         return ManualCorrectionController(editor: editor, model: nil, features: [], defaults: defaults,
-                                          registration: registration)
+                                          registration: registration, input: input,
+                                          permissions: PermissionMonitor(interval: interval, listen: { [unowned self] in listen }))
     }
 
     func finish(_ controller: ManualCorrectionController) {
@@ -118,5 +147,146 @@ struct InputRegistrationTests {
         #expect(c.setShortcut(.convert, chord: alternate) != nil)
         #expect(!c.enabled && f.cleanups == 2 && f.keys.isEmpty)
         #expect(ShortcutStore(defaults: f.defaults).bindings == ShortcutChord.defaults)
+    }
+    @Test func revocationInvalidatesQueuedInputAndRestoresOnlyChosenFeatures() async throws {
+        let f = RegistrationFixture()
+        let chosen: Set<AppFeature> = [.manualLayout, .capitalization, .caseChange]
+        let c = f.controller(chosen)
+        defer { f.finish(c) }
+        c.refreshPermission()
+        let old = try #require(f.subscriptions.first)
+        let tap = try #require(f.taps.last)
+        #expect(!tap.witnessOnly && c.firstLetterInputReady)
+        f.editor.open("привет", native: true)
+        old(.began)
+        old(.ended)
+        f.editor.append(" ")
+        f.editor.trusted = false
+        c.refreshPermission()
+        #expect(!c.trusted && !c.enabled && !c.caseEnabled && !c.firstLetterInputReady)
+        #expect(f.keys.isEmpty && f.removed == 1 && !tap.active)
+        #expect(c.featureSelected(.capitalization) && f.preferences.saved == chosen)
+        let reads = f.editor.reads
+        f.activate()
+        old(.began)
+        old(.ended)
+        f.editor.trusted = true
+        c.refreshPermission()
+        c.refreshPermission()
+        old(.began)
+        old(.ended)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(f.editor.revokedAccesses == 0 && f.editor.reads == reads && f.editor.writes == 0)
+        #expect(c.capitalizationEnabled && c.caseEnabled && !c.spellingEnabled && !c.automaticEnabled)
+        #expect(!c.translationEnabled && !c.earlyEnabled && f.actions.count == 2 && f.subscriptions.count == 2)
+        let new = try #require(f.subscriptions.last)
+        new(.began)
+        new(.ended)
+        #expect(f.editor.view.string == "Привет " && f.editor.writes == 1 && c.confirmedEdits == 1)
+        #expect(f.editor.view.selectedRange() == NSRange(location: 7, length: 0))
+    }
+
+    @Test func optionalAccessChangeRebindsOnlyInputAndCancelsOldProbe() async throws {
+        let f = RegistrationFixture()
+        let c = f.controller([.layout])
+        defer { f.finish(c) }
+        c.refreshPermission()
+        let old = try #require(f.subscriptions.first)
+        let passive = try #require(f.taps.last)
+        #expect(passive.active && passive.witnessOnly)
+        passive.witness()
+        f.listen = false
+        c.refreshPermission()
+        #expect(!passive.active && f.taps.count == 1 && f.removed == 1)
+        #expect(f.actions.count == 1 && f.cleanups == 0 && c.enabled && c.automaticEnabled)
+        f.listen = true
+        c.refreshPermission()
+        c.refreshPermission()
+        old(.began)
+        passive.witness()
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(f.taps.count == 2 && f.taps.last?.active == true)
+        #expect(f.subscriptions.count == 3 && f.removed == 2 && c.boundariesReceived == 0)
+        #expect(f.editor.reads == 0 && f.editor.writes == 0)
+        f.taps.last?.witness()
+        f.rejectMonitor = true
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(f.subscriptions.count == 4 && f.removed == 2 && f.input.connected)
+        f.editor.open("тест ", native: true)
+        f.subscriptions.last?(.began)
+        #expect(c.boundariesReceived == 0)
+        let previous = try #require(f.subscriptions.dropLast().last)
+        previous(.began)
+        #expect(c.boundariesReceived == 1 && c.automaticEnabled && f.preferences.saved == [.manualLayout, .layout])
+    }
+
+    @Test func failedObserverKeepsManualShortcutsAndRecoversOnRefresh() {
+        let f = RegistrationFixture()
+        let c = f.controller([.layout, .capitalization, .caseChange])
+        defer { f.finish(c) }
+        f.rejectMonitor = true
+        c.refreshPermission()
+        #expect(f.subscriptions.count == 1 && !c.automaticEnabled && !c.capitalizationEnabled)
+        #expect(c.enabled && c.caseEnabled && f.actions.count == 1)
+        #expect(f.preferences.saved == [.manualLayout, .layout, .capitalization, .caseChange])
+        f.rejectMonitor = false
+        c.refreshPermission()
+        #expect(c.automaticEnabled && c.capitalizationEnabled && f.subscriptions.count == 2 && f.actions.count == 1)
+        c.setEnabled(false)
+        f.editor.trusted = false
+        c.refreshPermission()
+        f.editor.trusted = true
+        c.refreshPermission()
+        #expect(!c.enabled && f.preferences.saved == [] && f.actions.count == 1)
+    }
+
+    @Test func pauseExtensionRevocationAndActivationCannotReviveOldHandlers() async throws {
+        let f = RegistrationFixture()
+        let c = f.controller([.layout, .caseChange])
+        defer { f.finish(c) }
+        c.refreshPermission()
+        #expect(c.beginShortcutRecording())
+        c.pauseFunctions(until: Date().addingTimeInterval(0.05))
+        c.pauseFunctions(for: .thirtyMinutes)
+        f.activate()
+        f.editor.trusted = false
+        c.refreshPermission()
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(c.isPaused && f.keys.isEmpty && !f.registration.recording)
+        c.resumeFunctions()
+        #expect(!c.isPaused && !c.enabled && f.actions.count == 1)
+        f.editor.trusted = true
+        c.refreshPermission()
+        #expect(c.automaticEnabled && c.caseEnabled && f.actions.count == 2 && f.subscriptions.count == 2)
+        f.taps.last?.witness()
+        f.activate()
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(f.subscriptions.count == 2 && f.editor.reads == 0)
+        #expect(c.beginShortcutRecording())
+        f.editor.trusted = false
+        #expect(!c.endShortcutRecording())
+        #expect(!f.registration.active && f.keys.isEmpty && f.preferences.saved == [.manualLayout, .layout, .caseChange])
+    }
+
+    @Test func permissionWatchRecoversWithoutMenuAndStopsOnShutdown() async throws {
+        let f = RegistrationFixture()
+        f.interval = .milliseconds(10)
+        let c = f.controller([.layout])
+        defer { f.finish(c) }
+        c.refreshPermission()
+        f.editor.trusted = false
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(!c.trusted && !c.enabled && f.cleanups == 1 && f.keys.isEmpty)
+        f.editor.trusted = true
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(c.trusted && c.automaticEnabled && f.actions.count == 2 && f.subscriptions.count == 2)
+        f.listen = false
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(f.subscriptions.count == 3 && f.actions.count == 2 && f.taps.last?.active == false)
+        c.disable()
+        f.listen = true
+        try await Task.sleep(for: .milliseconds(90))
+        #expect(!c.enabled && f.actions.count == 2 && f.subscriptions.count == 3)
+        #expect(f.editor.reads == 0 && f.editor.writes == 0)
     }
 }

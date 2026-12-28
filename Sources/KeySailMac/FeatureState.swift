@@ -10,6 +10,7 @@ final class FeatureState {
     private let spelling: SpellingPreferences?
     private var restoring = false
     var suspending = false
+    var desired: Set<AppFeature>? { preferences?.saved }
     var persistent: Bool { preferences != nil }
     private(set) var pausedSelection: Set<AppFeature> = []
     private var timer: Task<Void, Never>?
