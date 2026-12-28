@@ -289,4 +289,27 @@ struct InputRegistrationTests {
         #expect(!c.enabled && f.actions.count == 2 && f.subscriptions.count == 3)
         #expect(f.editor.reads == 0 && f.editor.writes == 0)
     }
+
+    @Test func diagnosticsReconnectRecoversFailedObserverAndCoalescesAccessChange() async throws {
+        let f = RegistrationFixture()
+        let c = f.controller([.layout])
+        defer { f.finish(c) }
+        f.rejectMonitor = true
+        c.refreshPermission()
+        #expect(!c.automaticEnabled && f.subscriptions.count == 1)
+        f.rejectMonitor = false
+        c.reconnectInput()
+        #expect(c.automaticEnabled && f.subscriptions.count == 2)
+        f.taps.last?.witness()
+        #expect(c.beginShortcutRecording())
+        #expect(c.endShortcutRecording())
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(f.subscriptions.count == 2)
+        f.listen = false
+        c.reconnectInput()
+        #expect(f.subscriptions.count == 3 && f.removed == 1 && f.actions.count == 1)
+        c.setEnabled(false)
+        c.reconnectInput()
+        #expect(!c.enabled && f.subscriptions.count == 3)
+    }
 }

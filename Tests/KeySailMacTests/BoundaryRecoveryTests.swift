@@ -693,4 +693,16 @@ struct BoundaryRecoveryTests {
         #expect(c.browserTestStatus.contains("отменена"))
         #expect(e.reads == 0 && e.writes == 0)
     }
+
+    @Test func settingsPreviewsNeedNoEditorAccess() throws {
+        let e = LocalEditor()
+        e.trusted = false
+        e.secure = true
+        let c = ManualCorrectionController(editor: e, model: try requireModel(), features: [])
+        #expect(c.previewAutomatic("туув", source: .russian) == "need")
+        #expect(c.previewAutomatic("ghbdtn", source: .english) == "привет")
+        #expect(c.previewSpelling("превет") == "привет")
+        #expect(c.previewSpelling("recieve") == "receive")
+        #expect(e.reads == 0 && e.revokedAccesses == 0 && e.writes == 0)
+    }
 }

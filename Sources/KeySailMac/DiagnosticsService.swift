@@ -12,6 +12,33 @@ final class DiagnosticsService {
 
     init(delay: Duration) { self.delay = delay }
 
+    /// Interactive preview operates only on the test field provided by the user.
+    func previewAutomatic(_ word: String, source: InputLanguage, coordinator: CorrectionCoordinator) -> String? {
+        let suffix = word + " "
+        return coordinator.automaticPlanner.completedWord(suffix, start: 0, cursor: suffix.utf16.count,
+            source: source, lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions(in: source),
+            contextExclusions: coordinator.exclusions(in: source.opposite))?.replacement
+    }
+
+    /// User-entered test phrases only. Never read or edit the foreground app.
+    func previewSpelling(_ phrase: String, coordinator: CorrectionCoordinator) -> String? {
+        let text = phrase.trimmingCharacters(in: .whitespacesAndNewlines) + " "
+        let cursor = text.utf16.count
+        guard cursor <= ManualEditPlanner.lookBehind else { return nil }
+        for language in InputLanguage.allCases {
+            let excluded = coordinator.exclusions(in: language)
+            let edit = coordinator.spellingPlanner.completedWord(text, start: 0, cursor: cursor, source: language,
+                lexicon: coordinator.userLexicon, exclusions: excluded)
+                ?? coordinator.spellingPlanner.previousWord(text, start: 0, cursor: cursor, boundary: 0...cursor,
+                    source: language, lexicon: coordinator.userLexicon, exclusions: excluded)
+            if let edit {
+                return (String(text.dropLast()) as NSString).replacingCharacters(
+                    in: NSRange(location: edit.span.location, length: edit.span.length), with: edit.replacement)
+            }
+        }
+        return nil
+    }
+
     func schedule(executor: EditExecutor, coordinator: CorrectionCoordinator, report: @escaping (String) -> Void) {
         pending?.cancel()
         self.report = report
@@ -52,7 +79,8 @@ final class DiagnosticsService {
             ? AccessibleEditor.report(field, bundleID: bundle, compatibility: mode) : bundle
         guard editor.trusted, !editor.secure,
               editor.access(field, bundleID: bundle, automatic: true, compatibility: mode) != nil else {
-            return "Тест: " + capabilities
+            return browserIsFront ? "Тест: " + capabilities
+                : "Тест (только возможности): " + capabilities + "\n" + systemReport
         }
         let position = session.range(on: field)
         let count = session.characterCount(on: field)

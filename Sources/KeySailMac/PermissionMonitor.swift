@@ -5,7 +5,7 @@ import Foundation
 /// No focus queries, tap creation or retries on an unchanged snapshot.
 @MainActor
 final class PermissionMonitor {
-    struct Access: Equatable {
+    private struct Access: Equatable {
         let trusted: Bool
         let passive: Bool
     }
@@ -13,7 +13,7 @@ final class PermissionMonitor {
     private let interval: Duration
     private let listen: () -> Bool
     private var task: Task<Void, Never>?
-    private(set) var previous: Access?
+    private var previous: Access?
 
     init(interval: Duration = .seconds(2), listen: @escaping () -> Bool = { CGPreflightListenEventAccess() }) {
         self.interval = interval
@@ -22,10 +22,10 @@ final class PermissionMonitor {
 
     var passiveAllowed: Bool { listen() }
 
-    func sample(trusted: Bool) -> Access {
+    func sample(trusted: Bool) -> (trusted: Bool, passiveChanged: Bool) {
         let current = Access(trusted: trusted, passive: trusted && listen())
-        previous = current
-        return current
+        defer { previous = current }
+        return (trusted, previous?.trusted == true && previous?.passive != current.passive)
     }
 
     func watch(editor: any EditorEnvironment, changed: @escaping () -> Void) {

@@ -211,14 +211,6 @@ public final class ManualCorrectionController: ObservableObject {
         refreshVocabulary()
     }
 
-    /// Interactive preview operates only on the test field provided by the user.
-    public func previewAutomatic(_ word: String, source: InputLanguage) -> String? {
-        let suffix = word + " "
-        return coordinator.automaticPlanner.completedWord(suffix, start: 0, cursor: suffix.utf16.count,
-            source: source, lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions(in: source),
-            contextExclusions: coordinator.exclusions(in: source.opposite))?.replacement
-    }
-
     public func setSoundEnabled(_ value: Bool) {
         guard !isPaused || state.suspending else { return }
         soundEnabled = value
@@ -319,10 +311,11 @@ public final class ManualCorrectionController: ObservableObject {
         }
     }
 
-    public func refreshPermission() {
-        let previous = permissions.previous
-        let current = permissions.sample(trusted: editor.trusted)
-        trusted = current.trusted
+    public func refreshPermission() { refreshAccess(reconnect: false) }
+
+    private func refreshAccess(reconnect: Bool) {
+        let change = permissions.sample(trusted: editor.trusted)
+        trusted = change.trusted
         if let deadline = pausedUntil {
             if deadline <= Date() { resumeFunctions() }
             return
@@ -339,14 +332,14 @@ public final class ManualCorrectionController: ObservableObject {
         } else {
             // Accessibility authorizes the main observer independently of
             // the optional listen-only witness. Rebind only the input side.
-            if let previous, previous.trusted, previous.passive != current.passive {
+            if change.passiveChanged {
                 resetInputContext()
                 cancelTranslation()
                 diagnostics.cancel()
                 input.stopTap()
                 firstLetterInputReady = false
-                if input.connected { restartBoundaryMonitorIfNeeded() }
             }
+            if input.connected && (reconnect || change.passiveChanged) { restartBoundaryMonitorIfNeeded() }
             if !recordingShortcut { restorePreferredFeatures() }
             configureInputTap()
         }
@@ -422,6 +415,7 @@ public final class ManualCorrectionController: ObservableObject {
     public func beginShortcutRecording() -> Bool {
         guard !isPaused, registration.beginRecording() else { return false }
         diagnostics.cancel()
+        input.observed()
         coordinator.clearBoundary()
         coordinator.cancelEarly()
         cancelTranslation()
@@ -627,25 +621,6 @@ public final class ManualCorrectionController: ObservableObject {
         automaticMessage = "Активен в совместимых приложениях."
     }
 
-    /// User-entered test phrases only. Never read or edit the foreground app.
-    public func previewSpelling(_ phrase: String) -> String? {
-        let text = phrase.trimmingCharacters(in: .whitespacesAndNewlines) + " "
-        let cursor = text.utf16.count
-        guard cursor <= ManualEditPlanner.lookBehind else { return nil }
-        for language in InputLanguage.allCases {
-            let excluded = coordinator.exclusions(in: language)
-            let edit = coordinator.spellingPlanner.completedWord(text, start: 0, cursor: cursor, source: language,
-                lexicon: coordinator.userLexicon, exclusions: excluded)
-                ?? coordinator.spellingPlanner.previousWord(text, start: 0, cursor: cursor, boundary: 0...cursor,
-                    source: language, lexicon: coordinator.userLexicon, exclusions: excluded)
-            if let edit {
-                return (String(text.dropLast()) as NSString).replacingCharacters(
-                    in: NSRange(location: edit.span.location, length: edit.span.length), with: edit.replacement)
-            }
-        }
-        return nil
-    }
-
     public func setSpellingEnabled(_ value: Bool) {
         guard !isPaused || state.suspending else { return }
         if !value {
@@ -761,12 +736,10 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func reconnectInput() {
-        guard !isPaused, enabled, boundaryEnabled else { return }
-        refreshPermission()
-        guard trusted else { monitorStatus = "Системный доступ недоступен"; return }
+        guard !isPaused, !recordingShortcut, enabled || state.desired?.isEmpty == false else { return }
         coordinator.clearBoundary()
         coordinator.cancelEarly()
-        restartBoundaryMonitorIfNeeded()
+        refreshAccess(reconnect: true)
     }
 
     public func setSubstitutionEnabled(_ value: Bool) {
@@ -787,12 +760,7 @@ public final class ManualCorrectionController: ObservableObject {
         if !enabled { setEnabled(true) }
         guard enabled, trusted, editor.trusted, !recordingShortcut else { return false }
         if input.connected { return true }
-        guard input.connect({ [weak self] in self?.handleBoundary($0) }) else {
-            monitorStatus = "Наблюдатель недоступен"
-            return false
-        }
-        configureInputTap()
-        monitorStatus = "Наблюдатель подключён, ожидается пробел"
+        guard connectBoundaryMonitor() else { return false }
         _ = SystemLexicon().status(of: "hello", in: .english)
         _ = SystemLexicon().status(of: "привет", in: .russian)
         return true
@@ -801,12 +769,18 @@ public final class ManualCorrectionController: ObservableObject {
     private func restartBoundaryMonitorIfNeeded() {
         input.observed()
         guard enabled, boundaryEnabled, editor.trusted, !isPaused, !recordingShortcut else { return }
+        _ = connectBoundaryMonitor()
+    }
+
+    private func connectBoundaryMonitor() -> Bool {
+        let replacing = input.connected
         guard input.connect({ [weak self] in self?.handleBoundary($0) }) else {
-            monitorStatus = !input.connected ? "Наблюдатель недоступен" : "Переподключение не удалось, прежний наблюдатель сохранён"
-            return
+            monitorStatus = replacing ? "Переподключение не удалось, прежний наблюдатель сохранён" : "Наблюдатель недоступен"
+            return false
         }
         configureInputTap()
-        monitorStatus = "Наблюдатель переподключён, ожидается пробел"
+        monitorStatus = replacing ? "Наблюдатель переподключён, ожидается пробел" : "Наблюдатель подключён, ожидается пробел"
+        return true
     }
 
     private func stopBoundaryMonitor() {
@@ -988,6 +962,14 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     @Published public private(set) var browserTestStatus = "Тест поля: откройте нужное поле ввода в течение 8 секунд."
+
+    public func previewAutomatic(_ word: String, source: InputLanguage) -> String? {
+        diagnostics.previewAutomatic(word, source: source, coordinator: coordinator)
+    }
+
+    public func previewSpelling(_ phrase: String) -> String? {
+        diagnostics.previewSpelling(phrase, coordinator: coordinator)
+    }
 
     public func testBrowserSearch() {
         guard !isPaused, !recordingShortcut else { return }
