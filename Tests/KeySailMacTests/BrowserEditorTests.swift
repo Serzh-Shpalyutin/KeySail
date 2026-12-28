@@ -147,6 +147,40 @@ struct BrowserEditorTests {
         }
     }
 
+    @Test func metadataRecoveryAdmitsVerifiedNativeTextAreaButKeepsWebAndProtectedFieldsStrict() {
+        let offered: Set<String> = [kAXRoleAttribute, kAXSubroleAttribute, kAXIdentifierAttribute,
+            kAXEnabledAttribute, "AXIsSecure", "AXDOMIdentifier", kAXValueAttribute, kAXSelectedTextAttribute]
+        func recovered(surface: AccessibleEditor.Container, bundle: String, role: String = kAXTextAreaRole,
+                       identifierError: AXError = .failure, protected: Bool = false, protectionError: AXError = .success) -> [String: Any]? {
+            AccessibleEditor.recoverMetadata(role: role, surface: surface, bundleID: bundle) { expected, relaxed in
+                AccessibleEditor.readAdvertisedMetadata(offered, expectedRole: expected, allowMissingLabels: relaxed) { key in
+                    switch key {
+                    case kAXRoleAttribute: return (.success, role)
+                    case kAXIdentifierAttribute: return (identifierError, nil)
+                    case kAXSubroleAttribute, "AXDOMIdentifier": return (.noValue, nil)
+                    case kAXEnabledAttribute: return (.success, true)
+                    case "AXIsSecure": return (protectionError, protected)
+                    default: Issue.record("Metadata recovery must never read text"); return (.failure, nil)
+                    }
+                }
+            }.values
+        }
+        let textEdit = recovered(surface: .native, bundle: "com.apple.textedit")
+        #expect(textEdit != nil && AccessibleEditor.unprotected(textEdit ?? [:]))
+        #expect(recovered(surface: .native, bundle: "com.apple.textedit", protectionError: .failure) == nil)
+        let secure = recovered(surface: .native, bundle: "com.apple.textedit", protected: true)
+        #expect(secure != nil && !AccessibleEditor.unprotected(secure ?? [:]))
+        #expect(recovered(surface: .native, bundle: "com.apple.textedit", role: kAXTextFieldRole) == nil)
+        #expect(recovered(surface: .native, bundle: "example.unknown-editor") == nil)
+        #expect(recovered(surface: .unknown, bundle: "com.apple.textedit") == nil)
+        #expect(recovered(surface: .protected, bundle: "com.apple.textedit") == nil)
+        for (bundle, surface) in [("com.openai.codex", AccessibleEditor.Container.web), ("com.google.chrome", .web), ("com.openai.codex", .native)] {
+            #expect(recovered(surface: surface, bundle: bundle) == nil)
+            let normal = recovered(surface: surface, bundle: bundle, identifierError: .noValue)
+            #expect(normal != nil && AccessibleEditor.unprotected(normal ?? [:]))
+        }
+    }
+
     @Test func exactNativeToolbarMetadataAndSecurityVeto() {
         let app = "ru.yandex.desktop.yandex-browser"
         let native: [String: Any] = [kAXRoleAttribute: kAXTextFieldRole,

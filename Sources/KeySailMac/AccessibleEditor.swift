@@ -97,9 +97,37 @@ enum AccessibleEditor {
         }
     }
 
+    /// A failed broad metadata request must not reject an otherwise valid
+    /// editor merely because it does not implement every optional AX name.
+    /// Keep the original allowlist and require a verified ancestry and role;
+    /// only confirmed native multiline controls may omit failed optional
+    /// labels. Web and single-line controls remain strict.
+    static func recoverMetadata(role: String?, surface: Container, bundleID: String,
+        read: (String, Bool) -> (values: [String: Any]?, reason: String)) -> (values: [String: Any]?, reason: String) {
+        guard let role, [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole, kAXGroupRole].contains(role),
+              surface == .native || surface == .toolbar || surface == .web,
+              role != kAXGroupRole || surface == .web else { return (nil, "metadata-unavailable-unverified") }
+        // The native TextEdit and Telegram multiline controls are the two
+        // confirmed cases. A generic app or a web renderer may use labels
+        // to expose protected fields, so do not relax their errors.
+        let allowMissingLabels = surface == .native && role == kAXTextAreaRole &&
+            ["com.apple.textedit", "ru.keepcoder.telegram"].contains(bundleID.lowercased())
+        return read(role, allowMissingLabels)
+    }
+
+    private static func recoveryMetadata(_ field: AXUIElement, bundleID: String, fast: Bool = false) -> (values: [String: Any]?, reason: String) {
+        var raw: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &raw) == .success,
+              let role = raw as? String else { return (nil, "metadata-role-unavailable") }
+        let surface = container(field, fast: fast, spotlight: EditorAccess.spotlight(bundleID))
+        return recoverMetadata(role: role, surface: surface, bundleID: bundleID) { role, relaxed in
+            nativeAdvertisedMetadata(field, role: role, allowMissingLabels: relaxed)
+        }
+    }
+
     /// The browser's own toolbar, omnibox and Find UI are outside AXWebArea.
     /// No traversal of siblings or descendants, and no caching across navigations.
-    private enum Container { case web, native, toolbar, unknown, protected }
+    enum Container { case web, native, toolbar, unknown, protected }
     private static func container(_ field: AXUIElement, fast: Bool = false, spotlight: Bool = false) -> Container {
         var raw: CFTypeRef?
         guard AXUIElementCopyAttributeValue(field, kAXParentAttribute as CFString, &raw) == .success else { return .unknown }
@@ -172,8 +200,18 @@ enum AccessibleEditor {
     }
 
     static func canCapitalize(_ field: AXUIElement, bundleID: String, compatibility: EditorCompatibility) -> Bool {
-        let names = attributes + [kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]
-        guard let values = attributes(of: field, names: names), unprotected(values),
+        let position = [kAXSelectedTextRangeAttribute, kAXNumberOfCharactersAttribute]
+        var values = attributes(of: field, names: attributes + position)
+        if values == nil, var recovered = recoveryMetadata(field, bundleID: bundleID, fast: true).values {
+            for name in position {
+                var raw: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(field, name as CFString, &raw) == .success,
+                      let raw else { return false }
+                recovered[name] = raw
+            }
+            values = recovered
+        }
+        guard let values, unprotected(values),
               settable(kAXSelectedTextRangeAttribute, on: field) == true else { return false }
         let web = bundleID != "com.openai.codex" && container(field, fast: true) == .web
         return emptyComposer(values, bundleID: bundleID, web: web, compatibility: compatibility)
@@ -208,9 +246,16 @@ enum AccessibleEditor {
         let systemField = (EditorAccess.spotlight(bundleID) || EditorAccess.finder(bundleID)) &&
             attributes(of: field, names: [kAXRoleAttribute])?[kAXRoleAttribute] as? String == kAXTextFieldRole &&
             [Container.native, .toolbar].contains(container(field, spotlight: EditorAccess.spotlight(bundleID)))
-        let metadata = telegram ? nativeAdvertisedMetadata(field) : systemField ?
-            nativeAdvertisedMetadata(field, role: kAXTextFieldRole, allowMissingLabels: false) :
-            (values: attributes(of: field, names: attributes), reason: "metadata-unavailable")
+        let metadata: (values: [String: Any]?, reason: String)
+        if telegram {
+            metadata = nativeAdvertisedMetadata(field)
+        } else if systemField {
+            metadata = nativeAdvertisedMetadata(field, role: kAXTextFieldRole, allowMissingLabels: false)
+        } else if let values = attributes(of: field, names: attributes) {
+            metadata = (values, "bulk")
+        } else {
+            metadata = recoveryMetadata(field, bundleID: bundleID)
+        }
         guard let values = metadata.values else { return (nil, metadata.reason) }
         guard let role = values[kAXRoleAttribute] as? String,
               [kAXTextAreaRole, kAXTextFieldRole, kAXComboBoxRole, kAXGroupRole].contains(role) else { return (nil, "unsupported-role") }
@@ -274,7 +319,7 @@ enum AccessibleEditor {
             native: native, canSetValue: canSetValue, leaf: leaf, nativeToolbar: browserToolbar,
             textOnlySearchArea: textOnlySearchArea)
         let reason = permitted == nil ? "policy-\(compatibility.rawValue)-native=\(native)-value=\(canSetValue)" :
-            "admitted; leaf=\(leaf), textOnly=\(textOnlySearchArea)" + (telegram ? "; metadata=advertised" : "") + (detached ? "; finder-inline" : "")
+            "admitted; leaf=\(leaf), textOnly=\(textOnlySearchArea)" + (metadata.reason == "advertised" ? "; metadata=advertised" : "") + (detached ? "; finder-inline" : "")
         return (permitted, reason)
     }
 
