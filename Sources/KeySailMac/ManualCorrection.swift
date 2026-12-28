@@ -31,6 +31,23 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var confirmedEdits = 0
     private let editor: any EditorEnvironment
     private let input = InputMonitor()
+    private let model: FrequencyLanguageModel?
+    public var spellingStatistics: SpellingStatistics { coordinator.spellingStatistics }
+    private lazy var coordinator = CorrectionCoordinator(
+        model: model, executor: executor, undo: undoManager, learned: learned,
+        running: { [weak self] in self?.enabled == true && self?.boundaryEnabled == true },
+        enabled: { [weak self] in self?.effectiveAutomatic($0) == true },
+        report: { [weak self] update in
+            guard let self else { return }
+            switch update {
+            case .received: self.boundariesReceived &+= 1
+            case .status(let status): self.automaticStatus = status
+            case .issue(let issue): self.lastIssue = issue
+            case .failure(let issue): self.automaticStatus = issue; self.lastIssue = issue
+            }
+        },
+        apply: { [weak self] in self?.apply($0, in: $1, intent: $2) }
+    )
     @Published public private(set) var earlyEnabled = false
     @Published public private(set) var substitutionEnabled = false
     @Published public private(set) var substitutionRules: [TextSubstitutionRule] = []
@@ -70,56 +87,27 @@ public final class ManualCorrectionController: ObservableObject {
     private var translationGeneration = UUID()
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
-    private var pendingBoundary: PendingBoundary?
-    private var boundaryTask: Task<Void, Never>?
-    private let automaticPlanner: AutomaticEditPlanner
-    private let spellingPlanner: SpellingPlanner
     private let spellingPreferences = SpellingPreferences()
     private let featurePreferences = FeaturePreferences()
     // Isolated fixture controllers never modify the application's preferences.
     private var persistFeaturePreferences = false
     private var restoringFeatures = false
     private var suspendingFeatures = false
-    private var spellingBoundary: SpellingBoundary?
-    private var missedCapitalization: SpellingBoundary?
-    public private(set) var spellingStatistics = SpellingStatistics()
-    private let capitalizationPlanner = CapitalizationPlanner()
-    private var substitutionPlanner = TextSubstitutionPlanner()
     private let substitutionStore = TextSubstitutionStore()
-    private var substitutionExclusions: Set<String> = []
     private var boundaryEnabled: Bool { automaticEnabled || spellingEnabled || capitalizationEnabled || substitutionEnabled }
     private let learned = LearnedExceptions()
     private let dictionaryStore = UserDictionaryStore()
-    private var vocabulary = UserVocabulary()
-    private var earlyTask: Task<Void, Never>?
     private let appStore = AppExceptionStore()
     private lazy var session = EditorSession(editor: editor, available: { [weak self] in
         self?.isPaused == false
     }, effectiveAutomatic: { [weak self] in self?.effectiveAutomatic($0) == true })
     private lazy var executor = EditExecutor(session: session)
 
-    // Keep only field identity and a possible Space position, never a token.
-    private struct SpellingBoundary {
-        let context: EditorContext
-        let source: InputLanguage
-        let time: Date
-    }
-
-    private struct PendingBoundary {
-        let spelling: Bool
-        let previous: ClosedRange<Int>?
-        let missedCase: ClosedRange<Int>?
-        let context: EditorContext
-        let source: InputLanguage
-        let time: Date
-    }
-
     init(editor: any EditorEnvironment, model: FrequencyLanguageModel?, features: Set<AppFeature>,
          onSuccessfulEdit: @escaping @MainActor () -> Void = {}) {
         self.editor = editor
         successfulFeedback = onSuccessfulEdit
-        automaticPlanner = AutomaticEditPlanner(model: model)
-        spellingPlanner = SpellingPlanner(model: model)
+        self.model = model
         frequencyModelAvailable = model != nil
         enabled = !features.isEmpty
         automaticEnabled = features.contains(.layout)
@@ -154,8 +142,8 @@ public final class ManualCorrectionController: ObservableObject {
     private func refreshAppPolicy() {
         appExceptions = appStore.entries
         session.appPolicy = ApplicationPolicy(exceptions: appExceptions)
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         cancelTranslation()
         undoManager.clear()
         undoManager.clearProtection()
@@ -202,8 +190,8 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func refreshSubstitutions() {
         substitutionRules = substitutionStore.rules
-        substitutionPlanner = TextSubstitutionPlanner(rules: substitutionRules)
-        substitutionExclusions = Set(substitutionRules.map { $0.trigger.lowercased() })
+        coordinator.substitutionPlanner = TextSubstitutionPlanner(rules: substitutionRules)
+        coordinator.substitutionExclusions = Set(substitutionRules.map { $0.trigger.lowercased() })
     }
 
     public func saveSubstitution(_ trigger: String, replacement: String, editing id: String? = nil) -> String? {
@@ -222,7 +210,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func refreshVocabulary() {
         userDictionaryEntries = dictionaryStore.entries
-        vocabulary = UserVocabulary(entries: userDictionaryEntries)
+        coordinator.vocabulary = UserVocabulary(entries: userDictionaryEntries)
     }
 
     public func addDictionaryEntry(_ text: String, kind: UserDictionaryEntry.Kind) -> String? {
@@ -239,20 +227,12 @@ public final class ManualCorrectionController: ObservableObject {
         refreshVocabulary()
     }
 
-    private var userLexicon: UserLexicon<SystemLexicon> {
-        UserLexicon(base: SystemLexicon(), vocabulary: vocabulary)
-    }
-
-    private func exclusions(in source: InputLanguage) -> Set<String> {
-        learned.words(in: source).union(vocabulary.exceptions).union(effectiveAutomatic(.substitution) ? substitutionExclusions : [])
-    }
-
     /// Interactive preview operates only on the test field provided by the user.
     public func previewAutomatic(_ word: String, source: InputLanguage) -> String? {
         let suffix = word + " "
-        return automaticPlanner.completedWord(suffix, start: 0, cursor: suffix.utf16.count,
-            source: source, lexicon: userLexicon, exclusions: exclusions(in: source),
-            contextExclusions: exclusions(in: source.opposite))?.replacement
+        return coordinator.automaticPlanner.completedWord(suffix, start: 0, cursor: suffix.utf16.count,
+            source: source, lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions(in: source),
+            contextExclusions: coordinator.exclusions(in: source.opposite))?.replacement
     }
 
     public func setSoundEnabled(_ value: Bool) {
@@ -292,7 +272,7 @@ public final class ManualCorrectionController: ObservableObject {
     public func setEarlyEnabled(_ value: Bool) {
         guard !isPaused || suspendingFeatures else { return }
         if !value {
-            earlyEnabled = false; earlyTask?.cancel()
+            earlyEnabled = false; coordinator.cancelEarly()
             recordFeature(.early, enabled: false)
             return
         }
@@ -495,8 +475,8 @@ public final class ManualCorrectionController: ObservableObject {
     /// consume the pressed key. No global capture; auto work pauses meanwhile.
     public func beginShortcutRecording() -> Bool {
         guard !isPaused, !recordingShortcut else { return false }
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         cancelTranslation()
         do { try hotKeys?.replace([:]) } catch { return false }
         recordingShortcut = true
@@ -590,8 +570,8 @@ public final class ManualCorrectionController: ObservableObject {
     private func changeSelectedCase() {
         guard enabled, caseEnabled, appAllows(.caseChange) else { return }
         cancelTranslation()
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         undoManager.clear()
         guard let context = session.focusedContext(), (1...CaseEditPlanner.maxSource).contains(context.selection.length),
               let original = session.string(in: context.field, span: context.selection, limit: CaseEditPlanner.maxSource),
@@ -643,8 +623,8 @@ public final class ManualCorrectionController: ObservableObject {
     private func translateSelection() {
         guard #available(macOS 26.0, *), enabled, translationEnabled, appAllows(.translation) else { return }
         cancelTranslation()
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         guard translationReady else {
             translationMessage = "Сначала загрузи языки в настройках KeySail."
             return reject(translationMessage)
@@ -707,11 +687,11 @@ public final class ManualCorrectionController: ObservableObject {
         let cursor = text.utf16.count
         guard cursor <= ManualEditPlanner.lookBehind else { return nil }
         for language in InputLanguage.allCases {
-            let excluded = exclusions(in: language)
-            let edit = spellingPlanner.completedWord(text, start: 0, cursor: cursor, source: language,
-                lexicon: userLexicon, exclusions: excluded)
-                ?? spellingPlanner.previousWord(text, start: 0, cursor: cursor, boundary: 0...cursor,
-                    source: language, lexicon: userLexicon, exclusions: excluded)
+            let excluded = coordinator.exclusions(in: language)
+            let edit = coordinator.spellingPlanner.completedWord(text, start: 0, cursor: cursor, source: language,
+                lexicon: coordinator.userLexicon, exclusions: excluded)
+                ?? coordinator.spellingPlanner.previousWord(text, start: 0, cursor: cursor, boundary: 0...cursor,
+                    source: language, lexicon: coordinator.userLexicon, exclusions: excluded)
             if let edit {
                 return (String(text.dropLast()) as NSString).replacingCharacters(
                     in: NSRange(location: edit.span.location, length: edit.span.length), with: edit.replacement)
@@ -728,7 +708,7 @@ public final class ManualCorrectionController: ObservableObject {
             recordFeature(.spelling, enabled: false)
             spellingMessage = ""
             if !boundaryEnabled { stopBoundaryMonitor() }
-            else { clearBoundary() }
+            else { coordinator.clearBoundary() }
             return
         }
         guard !spellingEnabled else { return }
@@ -749,7 +729,7 @@ public final class ManualCorrectionController: ObservableObject {
             recordFeature(.capitalization, enabled: false)
             firstLetterInputReady = false
             if !boundaryEnabled { stopBoundaryMonitor() }
-            else { clearBoundary(); configureInputTap() }
+            else { coordinator.clearBoundary(); configureInputTap() }
             return
         }
         guard !capitalizationEnabled, ensureBoundaryMonitor() else { return }
@@ -798,7 +778,7 @@ public final class ManualCorrectionController: ObservableObject {
               let uppercase = FirstLetterTap.uppercase(code: code, source: language) else { return nil }
         // At the first key the complete word is unknown. Defer any possible
         // vocabulary/exception/trigger prefix to the normal word planner.
-        let protected = exclusions(in: language).union(exclusions(in: language.opposite))
+        let protected = coordinator.exclusions(in: language).union(coordinator.exclusions(in: language.opposite))
         guard !FirstLetterTap.reserved(uppercase, source: language, words: protected,
                                        entries: userDictionaryEntries) else {
             initialStatus = "Возможное исключение — проверка после пробела"
@@ -844,8 +824,8 @@ public final class ManualCorrectionController: ObservableObject {
         guard !isPaused, enabled, boundaryEnabled else { return }
         refreshPermission()
         guard trusted else { monitorStatus = "Системный доступ недоступен"; return }
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         restartBoundaryMonitorIfNeeded()
     }
 
@@ -854,7 +834,7 @@ public final class ManualCorrectionController: ObservableObject {
         if !value {
             substitutionEnabled = false
             recordFeature(.substitution, enabled: false)
-            if !boundaryEnabled { stopBoundaryMonitor() } else { clearBoundary() }
+            if !boundaryEnabled { stopBoundaryMonitor() } else { coordinator.clearBoundary() }
             return
         }
         guard !substitutionEnabled, ensureBoundaryMonitor() else { return }
@@ -890,33 +870,21 @@ public final class ManualCorrectionController: ObservableObject {
         input.observed()
         monitorStatus = "Наблюдатель остановлен"
         input.stop()
-        clearBoundary()
+        coordinator.clearBoundary()
     }
 
     private func stopAutomatic() {
         undoManager.clearProtection()
-        earlyTask?.cancel()
-        earlyTask = nil
+        coordinator.cancelEarly()
         earlyEnabled = false
         automaticEnabled = false
         automaticMessage = "Автоматический режим выключен."
         if !boundaryEnabled { stopBoundaryMonitor() }
-        else { clearBoundary() }
+        else { coordinator.clearBoundary() }
     }
 
     private func allowedAutomaticContext() -> Bool {
         AppFeature.automaticFeatures.contains { effectiveAutomatic($0) }
-    }
-
-    private func clearBoundary(keepWitness: Bool = false, reached: Bool = false) {
-        if !keepWitness {
-            spellingBoundary = nil
-            missedCapitalization = nil
-        }
-        if pendingBoundary?.spelling == true && !reached { spellingStatistics.missed += 1 }
-        pendingBoundary = nil
-        boundaryTask?.cancel()
-        boundaryTask = nil
     }
 
     // A foreground change invalidates pending work, not the global observer.
@@ -925,8 +893,8 @@ public final class ManualCorrectionController: ObservableObject {
         undoManager.clearProtection()
         executor.routePreference = nil
         undoManager.clear()
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         input.resetInitial()
         input.observed()
     }
@@ -942,254 +910,18 @@ public final class ManualCorrectionController: ObservableObject {
             wordFeedback.reset()
             input.resetInitial()
             executor.routePreference = nil
-            clearBoundary()
-            earlyTask?.cancel()
+            coordinator.clearBoundary()
+            coordinator.cancelEarly()
             return
         }
         if case .invalidated = boundary {
             wordFeedback.reset()
-            clearBoundary()
-            earlyTask?.cancel()
+            coordinator.clearBoundary()
+            coordinator.cancelEarly()
             return
         }
-        // A later physical key may already be queued in the renderer. Do
-        // not publish a stale replacement over it, even if AX still lags.
-        if case .letterBegan = boundary {
-            wordFeedback.nextLetter()
-            earlyTask?.cancel()
-            if pendingBoundary?.context.access.remote == true {
-                lastIssue = "Следующая буква пришла раньше подтверждения пробела"
-                if let pending = pendingBoundary, pending.context.access.plainValue,
-                   effectiveAutomatic(.capitalization), session.sameFocusedElement(pending.context) {
-                    missedCapitalization = SpellingBoundary(context: pending.context,
-                        source: pending.source, time: pending.time)
-                }
-            } else if pendingBoundary != nil { attemptBoundary() }
-            clearBoundary(keepWitness: true)
-            return
-        }
-        if case .letterEnded = boundary, !effectiveAutomatic(.early) { return }
-        if !editor.trusted {
-            automaticStatus = "Системный доступ временно недоступен. Режимы сохранены."
-            clearBoundary()
-            earlyTask?.cancel()
-            return
-        }
-        guard allowedAutomaticContext() else {
-            if editor.secure { automaticStatus = "macOS защищает ввод. Режимы сохранены." }
-            clearBoundary(); return
-        }
-        switch boundary {
-        case .invalidated, .pointerChanged, .letterBegan:
-            break
-        case .letterEnded:
-            scheduleEarlyCorrection()
-        case .began:
-            earlyTask?.cancel()
-            let prior = spellingBoundary
-            let missed = missedCapitalization
-            clearBoundary()
-            guard let context = session.focusedContext(automatic: true, anchorOnly: true),
-                  context.selection.length == 0 || (context.access.browserSearch &&
-                    session.characterCount(on: context.field) == context.selection.location + context.selection.length) else {
-                automaticStatus = "Поле или позиция курсора недоступны. Операция пропущена."
-                lastIssue = automaticStatus
-                return
-            }
-            boundariesReceived &+= 1
-            undoManager.invalidateIfChanged(context)
-            if let routePreference = executor.routePreference, routePreference.pid != context.pid || !CFEqual(routePreference.field, context.field) {
-                self.executor.routePreference = nil
-            }
-            guard let source = editor.language else {
-                automaticStatus = "Текущая раскладка не распознана."
-                return
-            }
-            automaticStatus = "Граница слова обнаружена"
-            let now = Date()
-            let spelling = !context.access.layoutOnly && effectiveAutomatic(.spelling)
-            var previous: ClosedRange<Int>?
-            if spelling {
-                if let prior, prior.source == source, prior.context.pid == context.pid,
-                   CFEqual(prior.context.field, context.field) {
-                    previous = BoundaryTiming.spellingRetry(anchor: prior.context.selection.location,
-                        cursor: context.selection.location, elapsed: now.timeIntervalSince(prior.time))
-                }
-                spellingBoundary = SpellingBoundary(context: context, source: source, time: now)
-            }
-            var missedCase: ClosedRange<Int>?
-            if let missed, context.access.plainValue, missed.source == source,
-               context.pid == missed.context.pid, CFEqual(context.field, missed.context.field) {
-                missedCase = BoundaryTiming.spellingRetry(anchor: missed.context.selection.location,
-                    cursor: context.selection.location, elapsed: now.timeIntervalSince(missed.time))
-            }
-            pendingBoundary = PendingBoundary(spelling: spelling, previous: previous, missedCase: missedCase,
-                                               context: context, source: source, time: now)
-            // Space might have already been inserted when the global monitor
-            // fires. Otherwise retry briefly, without waiting for key release.
-            attemptBoundary()
-            guard pendingBoundary != nil else { return }
-            boundaryTask = Task { [weak self] in
-                for delay in BoundaryTiming.delays(remote: context.access.remote) {
-                    try? await Task.sleep(for: .milliseconds(delay))
-                    guard !Task.isCancelled, let self, self.pendingBoundary != nil else { return }
-                    self.attemptBoundary()
-                }
-                if !Task.isCancelled, self?.pendingBoundary != nil {
-                    self?.automaticStatus = "Редактор не подтвердил пробел. Операция пропущена."
-                    self?.lastIssue = "Пробел или фокус AX не подтверждены вовремя"
-                    self?.clearBoundary(keepWitness: true)
-                }
-            }
-        case .ended:
-            attemptBoundary()
-            // Key-up can precede the renderer's first Space update.
-            if pendingBoundary?.context.access.remote != true { clearBoundary(keepWitness: true) }
-        }
-    }
-
-    private func attemptBoundary() {
-        guard let pending = pendingBoundary else { return }
-        guard boundaryEnabled, enabled, editor.trusted, allowedAutomaticContext(),
-              Date().timeIntervalSince(pending.time) < 0.3,
-              self.editor.language == pending.source else {
-            clearBoundary(); return
-        }
-        guard let context = session.focusedContext(automatic: true) else {
-            if pending.context.access.remote && session.sameFocusedElement(pending.context) { return }
-            clearBoundary(); return
-        }
-        guard context.pid == pending.context.pid,
-              CFEqual(context.field, pending.context.field) else { clearBoundary(); return }
-        // If a remote editor has not yet consumed the physical Space over
-        // its selected completion, wait for the real caret to collapse.
-        guard context.selection.length == 0 else {
-            if context.access.browserSearch && context.selection == pending.context.selection { return }
-            clearBoundary(); return
-        }
-        let cursor = context.selection.location
-        guard cursor > 0, cursor >= pending.context.selection.location,
-              cursor - pending.context.selection.location <= 1 else {
-            clearBoundary(keepWitness: cursor > pending.context.selection.location)
-            return
-        }
-        let start = max(0, cursor - ManualEditPlanner.lookBehind)
-        guard let rawSuffix = session.string(in: context.field, span: .init(location: start, length: cursor - start)) else {
-            automaticStatus = "Редактор не подтвердил чтение диапазона. Операция пропущена."
-            lastIssue = automaticStatus
-            if !context.access.remote { clearBoundary() }
-            return
-        }
-        guard !context.access.queryOnly || SearchTransaction.accepts(rawSuffix) else { clearBoundary(); return }
-        let suffix = context.access.planningSuffix(rawSuffix)
-        switch BoundaryTiming.state(anchor: pending.context.selection.location, cursor: cursor, endsInSpace: suffix.last == " ") {
-        case .waiting: return
-        case .discard: clearBoundary(keepWitness: true); return
-        case .ready: clearBoundary(keepWitness: true, reached: true)
-        }
-        let protected = undoManager.protectedRange(in: context)
-        // Explicit rules win over inferred language, spelling and case;
-        // never expand recursively or reinterpret a user-authored phrase.
-        if !context.access.layoutOnly, effectiveAutomatic(.substitution), substitutionPlanner.matchingRule(suffix, start: start, cursor: cursor) != nil {
-            spellingBoundary = nil
-            if let edit = substitutionPlanner.completedWord(suffix, start: start, cursor: cursor,
-                       source: pending.source, undone: protected) {
-                apply(edit, in: context, intent: .substitution)
-            }
-            return
-        }
-        let layout = effectiveAutomatic(.layout) ? automaticPlanner.completedWord(suffix, start: start, cursor: cursor,
-                 source: pending.source, lexicon: userLexicon,
-                 exclusions: exclusions(in: pending.source),
-                 contextExclusions: exclusions(in: pending.source.opposite),
-                 undone: protected) : nil
-        // Layout detection wins. A spelling edit is only a same-language
-        // boundary correction; at most one edit is applied per Space.
-        var spelling: ManualEdit?
-        if !context.access.layoutOnly && layout == nil && pending.spelling && effectiveAutomatic(.spelling) {
-            let excluded = exclusions(in: pending.source)
-            spelling = spellingPlanner.completedWord(suffix, start: start, cursor: cursor,
-                 source: pending.source, lexicon: userLexicon, exclusions: excluded, undone: protected)
-            if spelling == nil, let previous = pending.previous {
-                spelling = spellingPlanner.previousWord(suffix, start: start, cursor: cursor,
-                    boundary: previous, source: pending.source, lexicon: userLexicon,
-                    exclusions: excluded, undone: protected)
-            }
-            if spelling == nil { spellingStatistics.unchanged += 1 }
-        }
-        let appliedBefore = spellingStatistics.applied
-        defer {
-            if spelling != nil && appliedBefore == spellingStatistics.applied { spellingStatistics.blocked += 1 }
-        }
-        let wordEdit = layout ?? spelling
-        var casing = wordEdit
-        let spotlight = context.access.systemSearch && EditorAccess.spotlight(context.bundleID)
-        if spotlight && effectiveAutomatic(.capitalization) {
-            let protectedWords = exclusions(in: .english).union(exclusions(in: .russian))
-            if let wordEdit {
-                // No second edit or second sound: the correction owns both
-                // the layout change and the initial capital.
-                casing = capitalizationPlanner.queryStart(wordEdit, lexicon: userLexicon, exclusions: protectedWords)
-            } else if let capital = capitalizationPlanner.completedWord(suffix, start: start, cursor: cursor,
-                       lexicon: userLexicon, exclusions: protectedWords, undone: protected), capital.span.location == 0 {
-                casing = capital
-            }
-        } else if !context.access.layoutOnly && effectiveAutomatic(.capitalization) {
-            let protectedWords = exclusions(in: .english).union(exclusions(in: .russian))
-            casing = capitalizationPlanner.completedWord(suffix, start: start, cursor: cursor,
-                lexicon: userLexicon, exclusions: protectedWords, undone: protected, priorEdit: wordEdit)
-            if casing == nil, start == 0, context.access.plainValue, let missed = pending.missedCase {
-                casing = capitalizationPlanner.missedBoundary(suffix, boundary: missed, lexicon: userLexicon,
-                    exclusions: protectedWords, undone: protected)
-            }
-        }
-        guard let edit = casing else {
-            automaticStatus = "Планировщик не предложил замену последнего слова"
-            return
-        }
-        let caseOnly = wordEdit == nil
-        let atBoundary = BoundaryTiming.endsAtBoundary(edit.span, cursor: cursor, suffix: suffix)
-        if atBoundary && spelling == nil { spellingBoundary = nil }
-        if !atBoundary {
-            // Revalidate the adjacent evidence as well as the edit itself.
-            guard allowedAutomaticContext(), session.sameFocus(context, selection: context.selection),
-                  session.string(in: context.field, span: .init(location: start, length: cursor - start)) == rawSuffix
-            else { return }
-        }
-        guard self.editor.language == pending.source else { return }
-        let intent: EditIntent = caseOnly ? .capitalization : spelling != nil ? .spelling :
-            (atBoundary ? .layout : .previousLayout)
-        apply(edit, in: context, intent: intent)
-    }
-
-    private func scheduleEarlyCorrection() {
-        guard effectiveAutomatic(.early), allowedAutomaticContext(),
-              let pid = editor.front?.pid, let source = editor.language,
-              let focus = editor.focused(pid, timeout: 0.015) else { return }
-        earlyTask?.cancel()
-        // Wait for a tiny typing pause. A new key or focus change cancels it
-        // before any token text is read.
-        earlyTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(15))
-            guard !Task.isCancelled, let self, self.effectiveAutomatic(.early),
-                  self.allowedAutomaticContext(), self.editor.language == source,
-                  let current = self.session.focusedContext(automatic: true, anchorOnly: true), current.pid == pid,
-                  CFEqual(current.field, focus), current.selection.length == 0 || current.access.systemSearch else { return }
-            let cursor = current.selection.location
-            guard cursor > 0 else { return }
-            let start = max(0, cursor - ManualEditPlanner.lookBehind)
-            guard let suffix = self.session.string(in: current.field, span: .init(location: start, length: cursor - start)),
-                  !current.access.queryOnly || SearchTransaction.accepts(suffix),
-                  current.access.layoutOnly || !self.effectiveAutomatic(.substitution) || !self.substitutionPlanner.protectsPartial(suffix),
-                  let edit = self.automaticPlanner.partialWord(suffix, start: start, cursor: cursor,
-                    source: source, lexicon: self.userLexicon, exclusions: self.exclusions(in: source),
-                    undone: self.undoManager.protectedRange(in: current)) else { return }
-            guard self.editor.language == source else { return }
-            let correction = current.access.systemSearch && EditorAccess.spotlight(current.bundleID) &&
-                self.effectiveAutomatic(.capitalization) ? self.capitalizationPlanner.queryStart(edit,
-                    lexicon: self.userLexicon, exclusions: self.exclusions(in: .english).union(self.exclusions(in: .russian))) : edit
-            self.apply(correction, in: current, intent: .early)
-        }
+        if case .letterBegan = boundary { wordFeedback.nextLetter() }
+        coordinator.handle(boundary)
     }
 
     public func disable() {
@@ -1220,7 +952,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     private func convert() {
         cancelTranslation()
-        clearBoundary()
+        coordinator.clearBoundary()
         undoManager.clear()
         guard enabled, appAllows(.manualLayout), let context = session.focusedContext() else { return reject("Нет доступного безопасного текстового поля.") }
         let selection = context.selection
@@ -1286,8 +1018,7 @@ public final class ManualCorrectionController: ObservableObject {
             automaticStatus = "Последняя замена подтверждена"
             lastIssue = ""
         }
-        if intent == .spelling { spellingStatistics.applied += 1 }
-        spellingBoundary = nil
+        coordinator.committed(intent)
         undoManager.save(edit, in: context, after: after, intent: intent,
                          sourceChange: intent.changesLayout ? editor.select(edit.target) : nil)
         message = intent == .caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : intent == .translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
@@ -1302,8 +1033,8 @@ public final class ManualCorrectionController: ObservableObject {
 
     func undo() {
         cancelTranslation()
-        clearBoundary()
-        earlyTask?.cancel()
+        coordinator.clearBoundary()
+        coordinator.cancelEarly()
         guard enabled else { return reject("Нет недавнего исправления.") }
         if let failure = undoManager.undo(using: executor, learn: { original, language in
             learned.record(original: original, source: language)
@@ -1359,8 +1090,8 @@ public final class ManualCorrectionController: ObservableObject {
               query == "туув " || query == "туув\u{00a0}" else {
             browserTestStatus = "Тест: " + report + "; ожидается ровно «туув » и курсор в конце."; return
         }
-        guard let edit = automaticPlanner.completedWord("туув ", start: 0, cursor: 5, source: .russian,
-            lexicon: userLexicon, exclusions: exclusions(in: .russian)), edit.replacement == "need" else {
+        guard let edit = coordinator.automaticPlanner.completedWord("туув ", start: 0, cursor: 5, source: .russian,
+            lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions(in: .russian)), edit.replacement == "need" else {
             browserTestStatus = "Тест: планировщик не предложил need."; return
         }
         let outcome = executor.replace(in: context, span: edit.span, expected: edit.original, with: edit.replacement,
