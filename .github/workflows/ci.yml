@@ -1,0 +1,42 @@
+name: KeySail CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Swift tests and Release build
+    # Standard Apple Silicon runner, matching the current development OS/toolchain.
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          swift --version
+
+      # These tests use macOS frameworks and synthetic editor fixtures.
+      # Serial tests avoid shared AppKit and preference state races.
+      - name: Run unit and regression tests
+        run: swift test --scratch-path .build-xcode --jobs 2 --no-parallel
+
+      # Check optimized compilation without signing, installing or publishing.
+      - name: Build Release executable
+        run: swift build --scratch-path .build-xcode --jobs 2 --configuration release --product KeySail
