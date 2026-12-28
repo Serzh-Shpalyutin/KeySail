@@ -44,6 +44,12 @@ public final class ManualCorrectionController: ObservableObject {
     private let feedbackPreferences = FeedbackPreferences()
     private var correctionFeedback: CorrectionFeedback?
     private var successfulFeedback: @MainActor () -> Void = {}
+    private struct FeedbackField: Equatable {
+        let pid: pid_t
+        let field: AXUIElement
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.pid == rhs.pid && CFEqual(lhs.field, rhs.field) }
+    }
+    private var wordFeedback = WordFeedbackGate<FeedbackField>()
     @Published public private(set) var learningEnabled = false
     @Published public private(set) var learnedCount = 0
     @Published public private(set) var frequencyModelAvailable = false
@@ -266,13 +272,22 @@ public final class ManualCorrectionController: ObservableObject {
 
     public func setSoundEnabled(_ value: Bool) {
         soundEnabled = value
+        wordFeedback.reset()
         if persistFeaturePreferences { feedbackPreferences.enabled = value }
         if !value { correctionFeedback?.stop() }
     }
 
     public func previewSound() { correctionFeedback?.play() }
 
+    private func claimWordFeedback(pid: pid_t, field: AXUIElement, span: TextSpan) -> Bool {
+        guard soundEnabled else { return false }
+        return wordFeedback.claim(.init(pid: pid, field: field), span: span)
+    }
+
     private func signalSuccessfulEdit() {
+        // Explicit actions (manual correction, translation, undo) remain
+        // independently audible and break the automatic word group.
+        wordFeedback.reset()
         guard soundEnabled else { return }
         successfulFeedback()
     }
@@ -718,7 +733,14 @@ public final class ManualCorrectionController: ObservableObject {
         initialStatus = "Заглавная передана с первой клавишей"
         // The event tap will deliver the modified physical key before the
         // main actor plays feedback; never perform audio work in its callback.
-        Task { @MainActor [weak self] in self?.signalSuccessfulEdit() }
+        // Claim synchronously so an early correction arriving before the
+        // playback task cannot queue a second sound for this same word.
+        if claimWordFeedback(pid: pid, field: field, span: .init(location: 0, length: 1)) {
+            Task { @MainActor [weak self] in
+                guard let self, self.soundEnabled else { return }
+                self.successfulFeedback()
+            }
+        }
         return uppercase
     }
 
@@ -827,6 +849,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     // A foreground change invalidates pending work, not the global observer.
     func resetInputContext() {
+        wordFeedback.reset()
         undoneRange = nil
         routePreference = nil
         clearUndo()
@@ -839,10 +862,12 @@ public final class ManualCorrectionController: ObservableObject {
     func handleBoundary(_ boundary: WordBoundaryMonitor.Boundary) {
         guard boundaryEnabled, enabled, !translating, !recordingShortcut else { return }
         if case .began = boundary {
+            wordFeedback.boundary()
             cancelProbe()
             if editor.trusted, allowedAutomaticContext() { monitorStatus = "Пробел получен" }
         }
         if case .pointerChanged = boundary {
+            wordFeedback.reset()
             firstLetterTap?.reset()
             routePreference = nil
             clearBoundary()
@@ -850,6 +875,7 @@ public final class ManualCorrectionController: ObservableObject {
             return
         }
         if case .invalidated = boundary {
+            wordFeedback.reset()
             clearBoundary()
             earlyTask?.cancel()
             return
@@ -857,6 +883,7 @@ public final class ManualCorrectionController: ObservableObject {
         // A later physical key may already be queued in the renderer. Do
         // not publish a stale replacement over it, even if AX still lags.
         if case .letterBegan = boundary {
+            wordFeedback.nextLetter()
             earlyTask?.cancel()
             if pendingBoundary?.context.access.remote == true {
                 lastIssue = "Следующая буква пришла раньше подтверждения пробела"
@@ -1093,6 +1120,7 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func disable() {
+        wordFeedback.reset()
         // Runtime cleanup (quit / hotkey failure) is not a user's choice.
         // setEnabled(false) persists an explicit master toggle separately.
         let wasSuspending = suspendingFeatures
@@ -1217,7 +1245,11 @@ public final class ManualCorrectionController: ObservableObject {
         message = caseChange ? "Регистр выделения изменён. Отмена: \(shortcutText(.undo)) (10 секунд)." : translation ? "Выделенный текст переведён. Отмена: \(shortcutText(.undo)) (10 секунд)." : automatic
             ? "Автоматически исправлено слово. Отмена: \(shortcutText(.undo)) (10 секунд)."
             : "Раскладка текста исправлена. Отмена: \(shortcutText(.undo)) (10 секунд)."
-        signalSuccessfulEdit()
+        if automatic {
+            if claimWordFeedback(pid: context.pid, field: context.field, span: edit.replacementSpan) {
+                successfulFeedback()
+            }
+        } else { signalSuccessfulEdit() }
     }
 
     func undo() {
