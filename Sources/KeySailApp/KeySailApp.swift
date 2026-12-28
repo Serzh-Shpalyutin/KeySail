@@ -18,7 +18,7 @@ struct KeySailApp {
 }
 
 @MainActor
-private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let manual = ManualCorrectionController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
@@ -57,8 +57,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         manual.refreshPermission()
-        if welcomeWindow?.isVisible == true || !UserDefaults.standard.bool(forKey: welcomeKey) { showWelcome() }
-        else if !manual.trusted { showSettings(nil) }
+        if windowPresented(welcomeWindow) || !UserDefaults.standard.bool(forKey: welcomeKey) { showWelcome() }
+        else if windowPresented(settingsWindow) || !manual.trusted { showSettings(nil) }
         else if let button = statusItem?.button, statusItem?.menu == nil { showQuickMenu(button) }
         return true
     }
@@ -184,6 +184,29 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     @objc private func toggleSound() { manual.setSoundEnabled(!manual.soundEnabled) }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
+    /// Menu-only operation stays out of Dock and Cmd+Tab. When presenting
+    /// either actual window, act like a regular Mac app until both close.
+    private func windowPresented(_ window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return window.isVisible || window.isMiniaturized
+    }
+
+    private func present(_ window: NSWindow) {
+        NSApp.setActivationPolicy(.regular)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow else { return }
+        guard closing === welcomeWindow || closing === settingsWindow else { return }
+        let otherWindow = closing === welcomeWindow ? settingsWindow : welcomeWindow
+        if !windowPresented(otherWindow) {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
     private func showWelcome() {
         manual.refreshPermission()
         let window: NSWindow
@@ -198,12 +221,12 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             window.title = "KeySail"
             window.styleMask = [.titled, .closable]
             window.isReleasedWhenClosed = false
-            window.setContentSize(NSSize(width: 560, height: 430))
+            window.delegate = self
+            window.setContentSize(NSSize(width: 560, height: 500))
             window.center()
             welcomeWindow = window
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        present(window)
     }
 
     @objc private func showSettings(_ sender: Any?) {
@@ -221,13 +244,13 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             window.titlebarSeparatorStyle = .none
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
+            window.delegate = self
             window.setContentSize(NSSize(width: 700, height: 550))
             window.minSize = NSSize(width: 660, height: 510)
             window.center()
             settingsWindow = window
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        present(window)
     }
 }
 

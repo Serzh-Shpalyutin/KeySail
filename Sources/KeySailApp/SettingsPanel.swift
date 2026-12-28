@@ -8,7 +8,11 @@ import KeySailMac
 /// are now independent pages with the same controller and stored preferences.
 struct SettingsPanel: View {
     enum Page: String, CaseIterable, Identifiable {
-        case general, translation, exclusions, dictionary, substitutions, diagnostics, shortcuts, about
+        case general, translation, exclusions, dictionary, substitutions
+        #if KEYSAIL_DEVELOPER_TOOLS
+        case diagnostics
+        #endif
+        case shortcuts, about
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -18,7 +22,9 @@ struct SettingsPanel: View {
             case .exclusions: "Исключения"
             case .dictionary: "Словарь"
             case .substitutions: "Автоподмена"
+            #if KEYSAIL_DEVELOPER_TOOLS
             case .diagnostics: "Диагностика"
+            #endif
             case .about: "О программе"
             }
         }
@@ -30,7 +36,9 @@ struct SettingsPanel: View {
             case .exclusions: "app.badge.checkmark"
             case .dictionary: "book.closed"
             case .substitutions: "textformat.abc"
+            #if KEYSAIL_DEVELOPER_TOOLS
             case .diagnostics: "waveform.path.ecg"
+            #endif
             case .about: "info.circle"
             }
         }
@@ -160,7 +168,9 @@ struct SettingsPanel: View {
                 card { setting("Автоподмена", detail: "Свои комбинации после пробела", value: feature(.substitution), available: manual.trusted) }
                 SubstitutionPanel(manual: manual)
             }.disabled(manual.isPaused)
+        #if KEYSAIL_DEVELOPER_TOOLS
         case .diagnostics: diagnosticsPage.disabled(manual.isPaused)
+        #endif
         case .about: aboutPage
         }
     }
@@ -264,6 +274,7 @@ struct SettingsPanel: View {
             }.padding(12)
         }
     }
+    #if KEYSAIL_DEVELOPER_TOOLS
     private var diagnosticsPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -295,6 +306,7 @@ struct SettingsPanel: View {
             }
         }
     }
+    #endif
     private var aboutPage: some View {
         VStack(alignment: .leading, spacing: 14) {
             card {
@@ -330,9 +342,11 @@ struct SettingsPanel: View {
             }
         })
     }
+    #if KEYSAIL_DEVELOPER_TOOLS
     private func groupLabel(_ title: String) -> some View {
         Text(title).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 2)
     }
+    #endif
     private var divider: some View { Divider().overlay(Color.primary.opacity(0.025)).padding(.horizontal, 12) }
     private func card<Content: View>(@ViewBuilder content: () -> Content) -> some View {
         VStack(spacing: 0, content: content)

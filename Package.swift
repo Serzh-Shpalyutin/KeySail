@@ -11,7 +11,12 @@ let package = Package(
     targets: [
         .target(name: "KeySailCore"),
         .target(name: "KeySailMac", dependencies: ["KeySailCore"]),
-        .executableTarget(name: "KeySailApp", dependencies: ["KeySailCore", "KeySailMac"]),
+        // Debug builds from Xcode/SwiftPM are for contributors.
+        .executableTarget(
+            name: "KeySailApp",
+            dependencies: ["KeySailCore", "KeySailMac"],
+            swiftSettings: [.define("KEYSAIL_DEVELOPER_TOOLS", .when(configuration: .debug))]
+        ),
         .testTarget(name: "KeySailCoreTests", dependencies: ["KeySailCore"]),
         .testTarget(name: "KeySailMacTests", dependencies: ["KeySailMac", "KeySailCore"])
     ]

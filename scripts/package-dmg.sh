@@ -4,12 +4,14 @@ cd "$(dirname "$0")/.."
 mode="${1:---release}"
 case "$mode" in
     --preview)
+        export KEYSAIL_DEVELOPER_TOOLS=1
         export KEYSAIL_DISTRIBUTION=0
         export KEYSAIL_SIGN_IDENTITY="KeySail Development"
         unset KEYSAIL_BUNDLE_ID
         suffix="-local-preview"
         ;;
     --unnotarized)
+        export KEYSAIL_DEVELOPER_TOOLS=0
         # Separate community build; do not redistribute the private
         # development identity or alter the installed development app.
         export KEYSAIL_DISTRIBUTION=0
@@ -19,6 +21,7 @@ case "$mode" in
         suffix="-unnotarized"
         ;;
     --release)
+        export KEYSAIL_DEVELOPER_TOOLS=0
         : "${KEYSAIL_SIGN_IDENTITY:?Set the Developer ID Application signing identity}"
         : "${KEYSAIL_BUNDLE_ID:?Set the permanent production bundle identifier}"
         : "${KEYSAIL_NOTARY_PROFILE:?Set an existing notarytool Keychain profile}"
@@ -49,6 +52,7 @@ cat > "$stage/payload/Как установить.txt" <<'NOTE'
 Перетащите KeySail в Applications (Программы) и запустите оттуда.
 Перед запуском завершите работу других переключателей раскладки.
 При первом запуске приложение объяснит, как предоставить системные разрешения.
+Перетащите значок KeySail с экрана приветствия в список разрешений, если это нужно.
 Установите нужные раскладки русского и английского языков в macOS.
 В разделе «О программе» можно подготовить отчёт об ошибке.
 NOTE

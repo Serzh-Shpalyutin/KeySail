@@ -1,3 +1,4 @@
+#if KEYSAIL_DEVELOPER_TOOLS
 import SwiftUI
 import KeySailMac
 
@@ -55,3 +56,5 @@ struct SpellingPreview: View {
         result = nil
     }
 }
+
+#endif

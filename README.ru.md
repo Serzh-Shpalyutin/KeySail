@@ -4,9 +4,9 @@
 
 Нативный помощник ввода для macOS 15+ (первый релиз ориентирован на Apple Silicon). Swift 6, SwiftUI, AppKit; без Rust, WebView и сервера.
 
-## Текущий релиз 0.8.54
+## Текущий релиз 0.8.55
 
-[Скачать установочный DMG](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest). Фирменный стиль KeySail; функции версии 0.8.53 сохранены.
+[Скачать установочный DMG](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest). Переносимый значок на экране разрешений, Cmd+Tab при открытом окне и диагностика только в сборках разработчиков.
 
 ### Если macOS не открывает KeySail
 

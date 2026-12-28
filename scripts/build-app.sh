@@ -4,8 +4,21 @@ cd "$(dirname "$0")/.."
 configuration="${1:-debug}"
 case "$configuration" in debug|release) ;; *) echo "Use debug or release" >&2; exit 2;; esac
 scratch="${KEYSAIL_BUILD_PATH:-.build}"
-swift build -c "$configuration" --scratch-path "$scratch" --product KeySail
-bin="$(swift build -c "$configuration" --scratch-path "$scratch" --show-bin-path)/KeySail"
+# Source builds include developer tools; distribution builds never do.
+developer_tools="${KEYSAIL_DEVELOPER_TOOLS:-1}"
+case "$developer_tools" in 0|1) ;; *) echo "KEYSAIL_DEVELOPER_TOOLS must be 0 or 1" >&2; exit 2;; esac
+if [[ "${KEYSAIL_DISTRIBUTION:-0}" == 1 ]]; then
+    developer_tools=0
+fi
+if [[ "$developer_tools" == 0 && "$configuration" != release ]]; then
+    echo "User-facing binaries must use the release configuration" >&2; exit 2
+fi
+swift_args=(-c "$configuration" --scratch-path "$scratch")
+if [[ "$developer_tools" == 1 && "$configuration" == release ]]; then
+    swift_args+=(-Xswiftc -DKEYSAIL_DEVELOPER_TOOLS)
+fi
+swift build "${swift_args[@]}" --product KeySail
+bin="$(swift build "${swift_args[@]}" --show-bin-path)/KeySail"
 app="${KEYSAIL_APP_DIR:-$PWD/.artifacts}/KeySail.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/KeySail"
