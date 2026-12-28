@@ -522,4 +522,35 @@ struct BoundaryRecoveryTests {
         space(c)
         #expect(e.view.string == "Привет " && c.automaticEnabled && c.earlyEnabled)
     }
+
+    @Test func watchdogWithoutCapitalizationNeverReplaysAndStopsOnPause() async throws {
+        let e = LocalEditor()
+        let c = ManualCorrectionController(editor: e, model: try requireModel(), features: [.layout])
+        let monitor = InputMonitor()
+        var reconnects = 0
+        #expect(!c.capitalizationEnabled && c.canCheckDelivery)
+        #expect(FirstLetterTap.isSpace(UInt16(kVK_Space), flags: [], repeating: false))
+        #expect(!FirstLetterTap.isSpace(UInt16(kVK_ANSI_A), flags: [], repeating: false))
+        #expect(!FirstLetterTap.isSpace(UInt16(kVK_Space), flags: .maskCommand, repeating: false))
+        func arm() {
+            monitor.witness(eligible: { c.canCheckDelivery }, reconnect: { reconnects += 1 })
+        }
+        arm()
+        monitor.observed()
+        arm()
+        arm()
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(reconnects == 1 && e.reads == 0 && e.writes == 0)
+        arm()
+        c.pauseFunctions(for: .thirtyMinutes)
+        try await Task.sleep(for: .milliseconds(420))
+        #expect(reconnects == 1 && !c.canCheckDelivery)
+        c.resumeFunctions()
+        e.trusted = false
+        c.refreshPermission()
+        #expect(!c.canCheckDelivery && c.automaticEnabled)
+        e.trusted = true
+        c.refreshPermission()
+        #expect(c.canCheckDelivery && !c.capitalizationEnabled)
+    }
 }

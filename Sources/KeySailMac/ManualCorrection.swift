@@ -30,8 +30,7 @@ public final class ManualCorrectionController: ObservableObject {
     @Published public private(set) var boundariesReceived = 0
     @Published public private(set) var confirmedEdits = 0
     private let editor: any EditorEnvironment
-    private var monitorProbe: Task<Void, Never>?
-    private var monitorHealth = BoundaryHealth()
+    private let input = InputMonitor()
     @Published public private(set) var earlyEnabled = false
     @Published public private(set) var substitutionEnabled = false
     @Published public private(set) var substitutionRules: [TextSubstitutionRule] = []
@@ -71,7 +70,6 @@ public final class ManualCorrectionController: ObservableObject {
     private var translationGeneration = UUID()
     private let planner = ManualEditPlanner()
     private var activationToken: NSObjectProtocol?
-    private var boundaryMonitor: WordBoundaryMonitor?
     private var pendingBoundary: PendingBoundary?
     private var boundaryTask: Task<Void, Never>?
     private let automaticPlanner: AutomaticEditPlanner
@@ -86,7 +84,6 @@ public final class ManualCorrectionController: ObservableObject {
     private var missedCapitalization: SpellingBoundary?
     public private(set) var spellingStatistics = SpellingStatistics()
     private let capitalizationPlanner = CapitalizationPlanner()
-    private var firstLetterTap: FirstLetterTap?
     private var substitutionPlanner = TextSubstitutionPlanner()
     private let substitutionStore = TextSubstitutionStore()
     private var substitutionExclusions: Set<String> = []
@@ -384,15 +381,22 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func refreshPermission() {
-        trusted = AXIsProcessTrusted()
+        trusted = editor.trusted
         if let deadline = pausedUntil {
             if deadline <= Date() { resumeFunctions() }
             return
         }
         // A transient permission/AX failure must not change user preferences.
         // Every operation checks live trust and secure-input before reading or writing.
-        if !trusted { clearBoundary(); earlyTask?.cancel() }
-        else { restorePreferredFeatures() }
+        if !trusted {
+            resetInputContext()
+            cancelTranslation()
+            input.stopTap()
+            firstLetterInputReady = false
+        } else {
+            restorePreferredFeatures()
+            configureInputTap()
+        }
     }
 
     private func recordFeature(_ feature: AppFeature, enabled: Bool) {
@@ -421,7 +425,7 @@ public final class ManualCorrectionController: ObservableObject {
 
     public func requestPermission() {
         // User navigates to the system control and grants access themselves.
-        trusted = AXIsProcessTrusted()
+        trusted = editor.trusted
         if !trusted {
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
@@ -547,8 +551,8 @@ public final class ManualCorrectionController: ObservableObject {
                 MainActor.assumeIsolated {
                     self?.resetInputContext()
                     if let self, self.enabled, self.boundaryEnabled, self.editor.front?.pid != ProcessInfo.processInfo.processIdentifier {
-                        self.installFirstLetterTap()
-                        if self.boundaryMonitor == nil { self.restartBoundaryMonitorIfNeeded() }
+                        self.configureInputTap()
+                        if !self.input.connected { self.restartBoundaryMonitorIfNeeded() }
                     }
                     self?.cancelTranslation()
                     if NSWorkspace.shared.frontmostApplication?.processIdentifier != ProcessInfo.processInfo.processIdentifier { _ = self?.endShortcutRecording() }
@@ -743,31 +747,29 @@ public final class ManualCorrectionController: ObservableObject {
         if !value {
             capitalizationEnabled = false
             recordFeature(.capitalization, enabled: false)
-            firstLetterTap?.stop()
-            firstLetterTap = nil
             firstLetterInputReady = false
-            cancelProbe()
             if !boundaryEnabled { stopBoundaryMonitor() }
-            else { clearBoundary() }
+            else { clearBoundary(); configureInputTap() }
             return
         }
         guard !capitalizationEnabled, ensureBoundaryMonitor() else { return }
         capitalizationEnabled = true
         recordFeature(.capitalization, enabled: true)
-        installFirstLetterTap()
+        configureInputTap()
     }
 
-    private func installFirstLetterTap() {
-        guard capitalizationEnabled, AXIsProcessTrusted(), firstLetterTap?.active != true else { return }
-        firstLetterTap?.stop()
-        firstLetterTap = FirstLetterTap(initial: { [weak self] pid, bundle, code in
+    private func configureInputTap() {
+        guard input.connected, editor.trusted else { return }
+        if capitalizationEnabled && input.readyForInitial { return }
+        input.configureTap(capitalize: capitalizationEnabled, initial: { [weak self] pid, bundle, code in
             self?.initialBeforeInput(pid, bundle, code)
-        }, spaceWitness: { [weak self] in self?.checkMonitorDelivery() },
-        onRecovery: { [weak self] active in
+        }, witness: { [weak self] in self?.checkMonitorDelivery() },
+        recovery: { [weak self] active in
             self?.firstLetterInputReady = active
             self?.initialStatus = active ? "Обработка первой буквы восстановлена" : "Первая буква доступна только после пробела"
         })
-        firstLetterInputReady = firstLetterTap?.active == true
+        guard capitalizationEnabled else { return }
+        firstLetterInputReady = input.readyForInitial
         initialStatus = firstLetterInputReady ? "Первая буква ожидает пустого поля" : "Первая буква доступна только после пробела"
     }
 
@@ -824,25 +826,17 @@ public final class ManualCorrectionController: ObservableObject {
         return uppercase
     }
 
-    private func cancelProbe() {
-        monitorProbe?.cancel()
-        monitorProbe = nil
-        monitorHealth.observed()
+    var canCheckDelivery: Bool {
+        guard !isPaused, enabled, boundaryEnabled, !recordingShortcut, !translating,
+              editor.trusted, !editor.secure, editor.front?.pid != ProcessInfo.processInfo.processIdentifier
+        else { return false }
+        return allowedAutomaticContext()
     }
 
-    // The existing capitalization tap sees Space before the passive monitor.
-    // Probe only delivery. Never create a boundary or type a replacement here.
     private func checkMonitorDelivery() {
-        guard enabled, capitalizationEnabled, !recordingShortcut, !translating,
-              editor.front?.pid != ProcessInfo.processInfo.processIdentifier,
-              AXIsProcessTrusted(), allowedAutomaticContext(), monitorHealth.witness() else { return }
-        monitorProbe = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled, let self else { return }
-            let eligible = self.enabled && self.boundaryEnabled && AXIsProcessTrusted() && self.allowedAutomaticContext()
-            guard self.monitorHealth.expired(stillEligible: eligible) else { return }
-            self.lastIssue = "Наблюдатель не подтвердил пробел"
-            self.restartBoundaryMonitorIfNeeded()
+        input.witness(eligible: { [weak self] in self?.canCheckDelivery == true }) { [weak self] in
+            self?.lastIssue = "Наблюдатель не подтвердил пробел"
+            self?.restartBoundaryMonitorIfNeeded()
         }
     }
 
@@ -872,9 +866,9 @@ public final class ManualCorrectionController: ObservableObject {
         // Undo is mandatory for each automatic mode. Share one observer.
         if !enabled { setEnabled(true) }
         guard enabled, trusted else { return false }
-        if boundaryMonitor != nil { return true }
-        guard let monitor = WordBoundaryMonitor(onBoundary: { [weak self] in self?.handleBoundary($0) }) else { return false }
-        boundaryMonitor = monitor
+        if input.connected { return true }
+        guard input.connect({ [weak self] in self?.handleBoundary($0) }) else { return false }
+        configureInputTap()
         monitorStatus = "Наблюдатель подключён, ожидается пробел"
         _ = SystemLexicon().status(of: "hello", in: .english)
         _ = SystemLexicon().status(of: "привет", in: .russian)
@@ -882,23 +876,20 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     private func restartBoundaryMonitorIfNeeded() {
-        cancelProbe()
+        input.observed()
         guard enabled, boundaryEnabled, AXIsProcessTrusted() else { return }
-        installFirstLetterTap()
-        guard let next = WordBoundaryMonitor(onBoundary: { [weak self] in self?.handleBoundary($0) }) else {
-            monitorStatus = boundaryMonitor == nil ? "Наблюдатель недоступен" : "Переподключение не удалось, прежний наблюдатель сохранён"
+        guard input.connect({ [weak self] in self?.handleBoundary($0) }) else {
+            monitorStatus = !input.connected ? "Наблюдатель недоступен" : "Переподключение не удалось, прежний наблюдатель сохранён"
             return
         }
-        boundaryMonitor?.stop()
-        boundaryMonitor = next
+        configureInputTap()
         monitorStatus = "Наблюдатель переподключён, ожидается пробел"
     }
 
     private func stopBoundaryMonitor() {
-        cancelProbe()
+        input.observed()
         monitorStatus = "Наблюдатель остановлен"
-        boundaryMonitor?.stop()
-        boundaryMonitor = nil
+        input.stop()
         clearBoundary()
     }
 
@@ -936,20 +927,20 @@ public final class ManualCorrectionController: ObservableObject {
         undoManager.clear()
         clearBoundary()
         earlyTask?.cancel()
-        firstLetterTap?.reset()
-        cancelProbe()
+        input.resetInitial()
+        input.observed()
     }
 
     func handleBoundary(_ boundary: WordBoundaryMonitor.Boundary) {
         guard !isPaused, boundaryEnabled, enabled, !translating, !recordingShortcut else { return }
         if case .began = boundary {
             wordFeedback.boundary()
-            cancelProbe()
+            input.observed()
             if editor.trusted, allowedAutomaticContext() { monitorStatus = "Пробел получен" }
         }
         if case .pointerChanged = boundary {
             wordFeedback.reset()
-            firstLetterTap?.reset()
+            input.resetInitial()
             executor.routePreference = nil
             clearBoundary()
             earlyTask?.cancel()
@@ -1212,8 +1203,7 @@ public final class ManualCorrectionController: ObservableObject {
         setCaseEnabled(false)
         setTranslationEnabled(false)
         substitutionEnabled = false
-        firstLetterTap?.stop()
-        firstLetterTap = nil
+        input.stopTap()
         firstLetterInputReady = false
         capitalizationEnabled = false
         spellingEnabled = false

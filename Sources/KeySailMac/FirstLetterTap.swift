@@ -27,18 +27,20 @@ final class FirstLetterTap {
         }
     }
     private var gate = Gate()
+    let witnessOnly: Bool
     private let initial: (pid_t, String, UInt16) -> UInt16?
     private let spaceWitness: () -> Void
     private let onRecovery: (Bool) -> Void
 
-    init?(initial: @escaping (pid_t, String, UInt16) -> UInt16?,
+    init?(witnessOnly: Bool = false, initial: @escaping (pid_t, String, UInt16) -> UInt16?,
           spaceWitness: @escaping () -> Void, onRecovery: @escaping (Bool) -> Void) {
+        self.witnessOnly = witnessOnly
         self.initial = initial
         self.spaceWitness = spaceWitness
         self.onRecovery = onRecovery
         let mask: CGEventMask = 1 << CGEventType.keyDown.rawValue
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
-                                        options: .defaultTap, eventsOfInterest: mask,
+                                        options: witnessOnly ? .listenOnly : .defaultTap, eventsOfInterest: mask,
                                         callback: { _, type, event, userInfo in
             guard let userInfo, event.getIntegerValueField(.eventSourceUserData) != WordBoundaryMonitor.ownEvent else { return Unmanaged.passUnretained(event) }
             let owner = Unmanaged<FirstLetterTap>.fromOpaque(userInfo).takeUnretainedValue()
@@ -82,13 +84,25 @@ final class FirstLetterTap {
         port = nil
     }
 
+    static func isSpace(_ code: UInt16, flags: CGEventFlags, repeating: Bool) -> Bool {
+        code == UInt16(kVK_Space) && !repeating &&
+            flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
+    }
+
     private func capitalLetter(code: UInt16, flags: CGEventFlags, repeating: Bool) -> UInt16? {
+        if witnessOnly {
+            // In passive mode no key is resolved to a letter, no AX field
+            // is queried and the event cannot be changed.
+            if Self.isSpace(code, flags: flags, repeating: repeating), !IsSecureEventInputEnabled() {
+                spaceWitness()
+            }
+            return nil
+        }
         guard !IsSecureEventInputEnabled(), let app = NSWorkspace.shared.frontmostApplication,
               let bundle = app.bundleIdentifier?.lowercased() else { reset(); return nil }
         // Check passive delivery in native editors too. The witness only
         // arms a watchdog, never a correction or a second Space event.
-        if code == UInt16(kVK_Space), !repeating,
-           flags.intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty {
+        if Self.isSpace(code, flags: flags, repeating: repeating) {
             spaceWitness()
         }
         guard bundle == "com.openai.codex" || EditorAccess.nativeBrowser(bundle) else { reset(); return nil }
