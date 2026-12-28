@@ -8,7 +8,7 @@ import KeySailMac
 /// are now independent pages with the same controller and stored preferences.
 struct SettingsPanel: View {
     enum Page: String, CaseIterable, Identifiable {
-        case general, shortcuts, translation, exclusions, dictionary, substitutions, diagnostics, about
+        case general, translation, exclusions, dictionary, substitutions, diagnostics, shortcuts, about
         var id: String { rawValue }
         var title: String {
             switch self {
