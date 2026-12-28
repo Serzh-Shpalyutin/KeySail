@@ -1,62 +1,61 @@
 # KeySail
 
-**Type naturally. Let your keyboard follow.**
+**Печатайте свободно. KeySail позаботится о раскладке.**
 
-KeySail is a native macOS menu bar utility that detects text typed in the wrong keyboard layout and corrects it for you. It is built for people who switch between Russian and English throughout the day, without sending their typing to a cloud service.
+KeySail — нативный помощник ввода для macOS с открытым исходным кодом. Он распознаёт текст, набранный в неправильной раскладке, исправляет опечатки и помогает быстро переключаться между русским и английским языками. Все исправления выполняются локально, без отправки набранного текста в облако.
 
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Status](https://img.shields.io/badge/status-beta-blue)](#project-status)
+[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Status](https://img.shields.io/badge/status-beta-blue)](#состояние-проекта)
 
-[Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
+[Возможности](#возможности) · [Начало работы](#начало-работы) · [Сборка](#сборка-из-исходников) · [Приватность](#приватность) · [Разработка](#разработка)
 
-[Русский язык](README.ru.md)
+[English](README.en.md)
 
-## Features
+## Возможности
 
-| Feature | What it does |
+| Функция | Описание |
 | --- | --- |
-| Automatic layout correction | Detects Russian and English words entered in the wrong layout, with context-aware decisions. |
-| Early correction | Corrects confident matches before you finish the word or press Space. |
-| Spelling correction | Fixes common Russian and English typos without changing the intended language. |
-| Sentence capitalization | Capitalizes the beginning of a sentence in compatible text fields. |
-| Manual correction and undo | Fixes selected text or the preceding word on demand; safely undoes a recent correction when the editor still matches. |
-| Text substitutions and personal dictionary | Expands custom triggers and protects words, names, abbreviations, and phrases from unwanted changes. |
-| Translation and case conversion | Translates selected RU/EN text with Apple's on-device translation framework and changes selected text case. |
-| App exclusions and customizable shortcuts | Adjust behavior per app, record your own keyboard shortcuts, or temporarily pause all features. |
-| Subtle feedback | An optional soft keyboard sound confirms a successful correction. |
+| Автоматическая смена раскладки | Распознаёт русские и английские слова, набранные на другом языке, с учётом контекста. |
+| Раннее исправление | Исправляет уверенно распознанные слова до нажатия пробела. |
+| Исправление опечаток | Корректирует распространённые ошибки в русских и английских словах. |
+| Капитализация | Делает первую букву предложения заглавной в совместимых текстовых полях. |
+| Ручное исправление и отмена | Исправляет выделенный текст или последнее слово по горячей клавише; позволяет безопасно отменить недавнюю замену. |
+| Автоподмена и пользовательский словарь | Разворачивает собственные сокращения, защищает имена, термины и исключения от нежелательных исправлений. |
+| Перевод и смена регистра | Переводит выделенный текст RU/EN с помощью локальных языковых пакетов macOS и меняет регистр. |
+| Исключения и горячие клавиши | Позволяет настроить поведение для приложений, переназначить клавиши и временно приостановить все функции. |
+| Звуковая обратная связь | Мягкий необязательный звук клавиатуры при успешном исправлении. |
 
-## Getting started
+## Начало работы
 
-KeySail lives in the macOS menu bar. Click its icon to access quick settings, pause the utility, or open the full settings window.
+KeySail работает в строке меню macOS. Нажмите на иконку, чтобы управлять функциями, приостановить приложение или открыть настройки.
 
-- Apple's standard Russian and English input sources must be installed.
-- Accessibility permission is required for editing text in other apps. Some input monitoring capabilities may require additional permission. The first-launch guide explains these settings; permissions are granted by you in System Settings.
-- Automatic correction, early detection, spelling and sentence capitalization can be enabled independently. Translation, substitutions, custom dictionary and app exceptions are configurable in Settings.
-- The current app interface is in Russian. This repository provides an English overview for contributors and users.
+1. Добавьте стандартные русскую и английскую раскладки в macOS.
+2. При первом запуске предоставьте KeySail универсальный доступ (Accessibility) через системные настройки. Для отдельных возможностей наблюдения за вводом может потребоваться разрешение Input Monitoring. Приложение объясняет необходимые действия.
+3. Настройте нужные функции, персональный словарь и исключения. Все параметры доступны в настройках KeySail.
 
-### Default shortcuts
+### Горячие клавиши по умолчанию
 
-| Shortcut | Action |
+| Сочетание | Действие |
 | --- | --- |
-| `Control + Option + K` | Correct the layout of the selection or preceding word |
-| `Control + Option + Z` | Undo the last verified correction (within 10 seconds) |
-| `Control + Option + T` | Translate selected text (when enabled) |
-| `Control + Option + C` | Change the case of selected text (when enabled) |
+| `Control + Option + K` | Исправить раскладку выделения или предыдущего слова |
+| `Control + Option + Z` | Отменить последнее подтверждённое исправление (10 секунд) |
+| `Control + Option + T` | Перевести выделенный текст, если функция включена |
+| `Control + Option + C` | Изменить регистр выделенного текста, если функция включена |
 
-Try a simple example in an empty TextEdit document: with the English keyboard selected, type `ghbdtn` and press Space with automatic correction enabled. KeySail should produce `привет` when the context is supported. Never test using real passwords or sensitive information.
+Для проверки откройте пустой документ в TextEdit. В английской раскладке при включённой автокоррекции напечатайте `ghbdtn` и пробел. В совместимом контексте результатом будет `привет`. Используйте вымышленные примеры, а не пароли или личные данные.
 
-## Project status
+## Состояние проекта
 
-KeySail is currently in beta. The latest candidate is **0.8.53**, with 163 automated unit and regression tests passing locally. The initial target is Apple Silicon; development and manual compatibility work have been performed on macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
+KeySail находится на стадии бета-тестирования. Текущий кандидат — **0.8.53**, все 163 автоматических модульных и регрессионных теста пройдены локально. Разработка и ручные проверки совместимости проводились на Apple Silicon с macOS 27. Минимальная версия сборки — macOS 15, но предыдущие версии ОС ещё не прошли комплексную проверку. Локальный перевод требует macOS 26+ и загруженных языковых пакетов.
 
-Text replacement depends on the capabilities exposed by each application. Browser search fields, web editors, Telegram, Spotlight and Finder are supported through guarded editor-specific paths; compatibility may vary. Automated tests are not a substitute for real keyboard input testing.
+Исправление ввода зависит от возможностей конкретного редактора. Поисковые поля браузеров, веб-редакторы, Telegram, Spotlight и Finder используют специальные проверяемые механизмы замены. Совместимость может отличаться между приложениями и версиями ОС. Автоматические тесты не заменяют проверку физического ввода.
 
-The initial community DMG is planned as an unnotarized preview. When a downloadable release is published, it will appear under GitHub Releases. macOS may block an unnotarized app; keep Gatekeeper and other system protections enabled. See [distribution notes](docs/DISTRIBUTION.md) for signing and packaging details. The source can be built locally today.
+Первый установочный образ DMG планируется выпустить как пробную ненотарифицированную сборку. После публикации он будет доступен в GitHub Releases. macOS может заблокировать запуск такого приложения; не отключайте Gatekeeper или другие системные средства защиты. Подробности смотрите в [документации распространения](docs/DISTRIBUTION.md). Уже сейчас приложение можно собрать из исходников.
 
-## Build from source
+## Сборка из исходников
 
-**Requirements:** Apple Silicon Mac, full Xcode 27 (Swift 6 toolchain), with Xcode components installed. No third-party runtime dependencies or backend services are required.
+**Требования:** Mac с Apple Silicon и установленный Xcode 27 со всеми необходимыми компонентами (Swift 6). Сторонних зависимостей времени выполнения и серверной части нет.
 
-From the repository root:
+В корне репозитория выполните:
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -65,43 +64,43 @@ KEYSAIL_BUILD_PATH=.build-xcode KEYSAIL_SIGN_IDENTITY=- ./scripts/build-app.sh r
 open .artifacts/KeySail.app
 ```
 
-This produces an ad-hoc-signed local application, not a notarized distribution. For community DMG packaging:
+Это локальная сборка с технической подписью ad hoc, а не нотарифицированное приложение для распространения. Чтобы создать отдельный пробный DMG:
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/package-dmg.sh --unnotarized
 ```
 
-Build outputs remain local in `.artifacts/`. Do not distribute local development signing credentials. CI uses the `xcode-27` GitHub-hosted runner to execute tests and compile an optimized executable; publishing is a separate, manual step.
+Артефакты остаются локально в `.artifacts/`. GitHub Actions проверяет тесты и компиляцию Release на Apple Silicon с Xcode 27; публикация выполняется отдельно, вручную.
 
-## Architecture
+## Архитектура
 
-KeySail is written in Swift 6 with SwiftUI and AppKit. The Swift Package Manager workspace contains three components:
+KeySail написан на Swift 6 с использованием SwiftUI и AppKit. Проект разделён на три независимых по ответственности модуля Swift Package Manager:
 
-| Module | Responsibility |
+| Модуль | Ответственность |
 | --- | --- |
-| `KeySailCore` | Independent layout conversion, language scoring, spelling and edit planning. |
-| `KeySailMac` | macOS Accessibility and input integration, safe editor transactions, permissions, shortcuts, feedback and translation. |
-| `KeySailApp` | Native menu bar experience, settings, onboarding and diagnostics. |
+| `KeySailCore` | Преобразование раскладки, языковые оценки, орфография и планирование исправлений. |
+| `KeySailMac` | Интеграция с macOS Accessibility и вводом, безопасные транзакции редактора, разрешения, сочетания клавиш, звук и перевод. |
+| `KeySailApp` | Нативный интерфейс строки меню, настройки, первый запуск и диагностика. |
 
-The language engine uses local word-frequency, character-pattern and context evidence, together with macOS language tools. The application does not depend on a remote AI model. For more information, see the [architecture](docs/ARCHITECTURE.md) and [editor compatibility notes](docs/EDITOR_COMPATIBILITY.md).
+Языковой механизм использует локальные частотные словари, буквенные комбинации и контекстную статистику вместе с системными языковыми инструментами macOS. Удалённая нейросеть для работы не требуется. Подробнее: [архитектура](docs/ARCHITECTURE.md), [совместимость редакторов](docs/EDITOR_COMPATIBILITY.md), [техническое описание](README.ru.md).
 
-## Privacy
+## Приватность
 
-KeySail is designed to work locally. It does not send typed text to a server, maintain a keystroke history, or use the clipboard for automatic correction. Accessibility reads are restricted to relevant editor context, and protected or unsupported fields are skipped when the available system indicators identify them. User dictionaries, shortcuts, exclusions and feature preferences are stored locally.
+KeySail спроектирован для локальной работы. Приложение не отправляет набранный текст на сервер, не ведёт историю нажатий и не использует буфер обмена для автоматических исправлений. Чтение через Accessibility ограничивается необходимым контекстом редактора. Защищённые и неподдерживаемые поля пропускаются, если их признаки доступны системе. Пользовательский словарь, исключения, горячие клавиши и настройки хранятся локально.
 
-On-device translation uses Apple's system language assets. Diagnostic reports are opt-in, editable and not sent automatically. See [SECURITY.md](SECURITY.md) for responsible reporting and safe testing guidance.
+Перевод использует локальные языковые пакеты Apple. Диагностический отчёт создаётся по запросу, редактируется пользователем и не отправляется автоматически. Подробнее: [SECURITY.md](SECURITY.md).
 
-## Contributing
+## Разработка
 
-Bug reports and contributions are welcome. Include the app version, macOS version, editor type, and a short synthetic example that reproduces the problem. Avoid posting real conversations, passwords, confirmation codes, or other sensitive information. See [CONTRIBUTING.md](CONTRIBUTING.md) for build and testing guidance.
+Приветствуются сообщения об ошибках и предложения по развитию. Указывайте версию приложения и macOS, тип поля и короткий вымышленный пример для воспроизведения. Не публикуйте личную переписку, пароли, коды подтверждения и другие чувствительные данные. Инструкции для разработчиков: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## License
+## Лицензия
 
-KeySail's original application code, tests and tooling are available under the [MIT License](LICENSE).
+Оригинальный код KeySail, тесты и инструменты распространяются под [лицензией MIT](LICENSE).
 
-Bundled data and assets have separate licensing and attribution:
+Встроенные сторонние данные и ресурсы имеют отдельные лицензии:
 
-- Frequency and context language data: [CC BY-SA 4.0](Data/LanguageModel/LICENSE.txt), with CC0-derived data as documented in the [language data notice](Data/LanguageModel/NOTICE.md).
-- Correction sound: [MIT](Data/Sounds/LICENSE.txt), adapted from NERF MAN's *Thocky Silent* pack. See the [sound notice](Data/Sounds/NOTICE.md).
+- Частотные и контекстные языковые данные: [CC BY-SA 4.0](Data/LanguageModel/LICENSE.txt), включая отдельно описанные компоненты CC0. [Источники и атрибуция](Data/LanguageModel/NOTICE.md).
+- Звук исправления: [MIT](Data/Sounds/LICENSE.txt), адаптация пакета *Thocky Silent* автора NERF MAN. [Атрибуция звука](Data/Sounds/NOTICE.md).
 
-The MIT license for the application does not override the separate terms for these third-party resources.
+Лицензия MIT для приложения не отменяет отдельные условия использования сторонних ресурсов.
