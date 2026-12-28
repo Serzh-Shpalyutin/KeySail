@@ -86,11 +86,12 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        let heading = NSMenuItem(title: manual.pausedUntil.map { "Пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
-            ?? "KeySail · приложения (бета)", action: nil, keyEquivalent: "")
-        heading.isEnabled = false
-        menu.addItem(heading)
-        menu.addItem(.separator())
+        if let pausedUntil = manual.pausedUntil {
+            let heading = NSMenuItem(title: "Пауза до " + pausedUntil.formatted(date: .abbreviated, time: .shortened), action: nil, keyEquivalent: "")
+            heading.isEnabled = false
+            menu.addItem(heading)
+            menu.addItem(.separator())
+        }
         if manual.isPaused {
             let resume = NSMenuItem(title: "Возобновить функции", action: #selector(resumeFunctions), keyEquivalent: "")
             resume.target = self
