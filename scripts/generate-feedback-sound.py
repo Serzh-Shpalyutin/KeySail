@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Build a short correction sound from two licensed real Topre key presses.
-
-See Data/Sounds/NOTICE.md for the pinned upstream recording, config and license.
-Supply the two original files as arguments. No network request is performed.
-"""
+"""Build the accepted Thocky Silent double-click from its pinned licensed zip."""
 import argparse
 import hashlib
 import json
@@ -13,69 +9,66 @@ import struct
 import subprocess
 import tempfile
 import wave
+import zipfile
 
-REC_SHA = "af073650844bced0050df018bf872b16307a1143c8f356be5ea75340e6dc0298"
-CFG_SHA = "6de7ff110010b0b62807d96e778352386c514be5f5749acbd05e27b54837a90a"
-
+ZIP_SHA = "298422a0bd96b65cb7bc60586c0d9c6db3694882c403a029441fd4b76cc93b27"
+RATE = 44100
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument("source", type=Path, help="Pinned Mechvibes Topre sound.ogg")
-parser.add_argument("config", type=Path, help="Pinned Mechvibes Topre config.json")
+parser.add_argument("source_zip", type=Path, help="Pinned Mechvibes Thocky Silent v1 zip")
 args = parser.parse_args()
-assert hashlib.sha256(args.source.read_bytes()).hexdigest() == REC_SHA, "Unexpected recording revision"
-assert hashlib.sha256(args.config.read_bytes()).hexdigest() == CFG_SHA, "Unexpected definitions revision"
-config = json.loads(args.config.read_text())
-
+assert hashlib.sha256(args.source_zip.read_bytes()).hexdigest() == ZIP_SHA, "Unexpected recording revision"
 with tempfile.TemporaryDirectory() as temp:
-    decoded = Path(temp) / "source.wav"
+    temp = Path(temp)
+    with zipfile.ZipFile(args.source_zip) as archive:
+        config = json.loads(archive.read("config.json"))
+        source = temp / "audio.ogg"
+        source.write_bytes(archive.read("audio.ogg"))
+    decoded = temp / "source.wav"
     subprocess.run(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEI16",
-                    str(args.source), str(decoded)], check=True)
+                    str(source), str(decoded)], check=True)
     raw = decoded.read_bytes()
 assert raw[:4] == b"RIFF" and raw[8:12] == b"WAVE"
-chunks = {}
-pos = 12
+chunks = {}; pos = 12
 while pos + 8 <= len(raw):
     kind, length = struct.unpack_from("<4sI", raw, pos)
     chunks[kind] = raw[pos + 8:pos + 8 + length]
     pos += 8 + length + (length & 1)
 tag, channels, rate, _, _, bits = struct.unpack_from("<HHIIHH", chunks[b"fmt "])
-assert tag in (1, 65534) and channels == 1 and bits == 16 and rate == 44100
+assert tag in (1, 65534) and channels in (1, 2) and bits == 16
 recording = [x[0] / 32768 for x in struct.iter_unpack("<h", chunks[b"data"])]
+if channels > 1:
+    recording = [sum(recording[i:i + channels]) / channels for i in range(0, len(recording), channels)]
 
 def key_press(key):
-    # The upstream sprite defines start/end milliseconds for each real key down.
     start, stop = config["definitions"][key]["timing"][0]
-    segment = recording[round(start * rate / 1000):round(stop * rate / 1000)]
-    # Remove sub-audible rumble and gently damp the top octave, preserving the
-    # original transients and switch/body resonance. No pitch shifting.
-    rumble = smooth = 0.0
-    a = 1 - math.exp(-2 * math.pi * 65 / rate)
-    b = 1 - math.exp(-2 * math.pi * 7800 / rate)
+    segment = recording[round(start * rate / 1000):round(min(stop, start + 47) * rate / 1000)]
+    resampled = []
+    for i in range(round(len(segment) * RATE / rate)):
+        p = i * rate / RATE; j = int(p); t = p - j
+        resampled.append(segment[min(j, len(segment)-1)] * (1-t) + segment[min(j+1, len(segment)-1)] * t)
+    low = dc = 0.0
+    a = 1 - math.exp(-2 * math.pi * 85 / RATE)
+    b = 1 - math.exp(-2 * math.pi * 4000 / RATE)
     result = []
-    for i, sample in enumerate(segment):
-        rumble += a * (sample - rumble)
-        smooth += b * ((sample - rumble) - smooth)
-        fade_in = min(1.0, i / (rate * 0.0015))
-        fade_out = min(1.0, (len(segment) - 1 - i) / (rate * 0.012))
-        result.append(smooth * fade_in * fade_out)
+    for i, value in enumerate(resampled):
+        dc += a * (value - dc); low += b * ((value - dc) - low)
+        env = min(1., i / (RATE * .0015), (len(resampled)-1-i) / (RATE * .013))
+        result.append(low * max(0., env))
     return result
 
-# Ctrl + Space, the conventional macOS layout-switch gesture.
-# Keep the real recorded samples distinct; stagger by 62 ms.
-events = [(0.007, 0.92, key_press("ControlLeft")),
-          (0.069, 1.00, key_press("Space"))]
-duration = 0.169
-samples = [0.0] * round(rate * duration)
-for at, gain, segment in events:
-    offset = round(at * rate)
+samples = [0.] * round(.18 * RATE)
+for key, at, gain in [("ControlLeft", .007, .85), ("Space", .077, 1.)]:
+    segment = key_press(key)
+    offset = round(at * RATE)
     for i, value in enumerate(segment):
-        if offset + i < len(samples):
-            samples[offset + i] += value * gain
+        if offset+i < len(samples): samples[offset+i] += value * gain
 peak = max(abs(x) for x in samples)
-assert peak > 0.01
-scale = 0.52 / peak
+assert peak > .001
+# Exactly the same gain and pair as the accepted demo, without repetitions.
+scaled = [value * .32 / peak for value in samples]
 destination = Path(__file__).resolve().parents[1] / "Data" / "Sounds" / "Correction.wav"
 with wave.open(str(destination), "wb") as file:
     file.setnchannels(1)
     file.setsampwidth(2)
-    file.setframerate(rate)
-    file.writeframes(b"".join(struct.pack("<h", round(value * scale * 32767)) for value in samples))
+    file.setframerate(RATE)
+    file.writeframes(b"".join(struct.pack("<h", round(value * 32767)) for value in scaled))

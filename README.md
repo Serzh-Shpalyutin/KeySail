@@ -2,7 +2,7 @@
 
 Нативный помощник ввода для macOS 15+ (первый релиз ориентирован на Apple Silicon). Swift 6, SwiftUI, AppKit; без Rust, WebView и сервера.
 
-## Текущая версия 0.8.34 (статистическая модель, автоматическая бета)
+## Текущая версия 0.8.35 (статистическая модель, автоматическая бета)
 
 - Независимое ядро: преобразование проверяемых слов RU/EN, консервативное решение о коррекции, интерфейс словаря и модульные тесты.
 - Системный адаптер словаря macOS и чтение статуса разрешений.
@@ -110,4 +110,4 @@ Public bundled frequency corpus only; deterministic frequency/length strata, rea
 
 0.8.12: For ChatGPT, try capitalizing the first physical RU/EN letter before input at a verified zero-length caret at offset zero. The session event tap reads key code/modifier state only, acts only on the recognized safe multiline editor, has a one-shot check after context reset, and modifies only the current key event (no generated keystrokes or clipboard). It uses existing Accessibility permission and does not request new permission. If unavailable, completed-word capitalization remains. No automatic app/feature disabling after failed edits.
 
-Звук исправления: [запись клавиш Mechvibes](Data/Sounds/NOTICE.md), CC BY 4.0.
+Звук исправления: [Thocky Silent, NERF MAN](Data/Sounds/NOTICE.md), MIT.

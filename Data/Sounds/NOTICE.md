@@ -1,12 +1,9 @@
 # KeySail correction sound
 
-Keyboard sounds from Mechvibes (https://mechvibes.com).
+- Original sound pack: **thocky silent**, v1
+- Creator: NERF MAN
+- License: MIT, as declared on the original [Mechvibes sound pack page](https://mechvibes.com/sound-packs/thocky-silent); see LICENSE.txt.
+- Source zip: https://mechvibes.com/api/sound-packs/mv-595b30ce2f724f84a8251d655f2f0652/download
+- SHA-256: 298422a0bd96b65cb7bc60586c0d9c6db3694882c403a029441fd4b76cc93b27
 
-- Original recording: **Topre Purple Hybrid – PBT keycaps**
-- Creator and copyright: Hai Nguyen (Mechvibes)
-- License: [Creative Commons Attribution 4.0 International](https://creativecommons.org/licenses/by/4.0/), see LICENSE.txt.
-- Source: [Mechvibes official sound pack](https://github.com/hainguyents13/mechvibes/tree/a39e0b8a224cdcd7b66979fcd3fe12c76222bfe2/soundpacks/keyboard/topre-purple-hybrid-pbt).
-- Original Ogg: https://raw.githubusercontent.com/hainguyents13/mechvibes/a39e0b8a224cdcd7b66979fcd3fe12c76222bfe2/soundpacks/keyboard/topre-purple-hybrid-pbt/sound.ogg
-- Key definitions: https://raw.githubusercontent.com/hainguyents13/mechvibes/a39e0b8a224cdcd7b66979fcd3fe12c76222bfe2/soundpacks/keyboard/topre-purple-hybrid-pbt/config.json
-
-Adaptation: extracted the recorded left Control and Space key-down sounds, gently filtered their frequency extremes, faded edges, staggered them by 62 ms and adjusted gain. The resulting 169 ms mono PCM WAV is distributed under CC BY 4.0. No synthesis or copied Mechvibes application code. Reproducible with scripts/generate-feedback-sound.py, which verifies the upstream file hashes.
+Adaptation: extracted the first 47 ms of the recorded Ctrl and Space samples, converted to mono, attenuated high frequencies, applied short fades, staggered the two sounds by 70 ms and normalized gain. The 180 ms WAV is byte-for-byte identical to one event from the approved demonstration 2-Thocky-Silent.wav. Reproduce using scripts/generate-feedback-sound.py and the pinned source zip.
