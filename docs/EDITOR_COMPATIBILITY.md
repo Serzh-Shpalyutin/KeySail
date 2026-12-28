@@ -362,3 +362,5 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --scratch-pa
 ## 0.8.60: verified physical-layout punctuation in remote editors
 
 The owner reported that `[jnz` was left unchanged in Codex after focus recovery. Tests confirmed that the existing planner already recognizes this word (and similar words starting with the Russian letter mapped to `[`) at both early and completed boundaries. The verified keyboard suffix route rejected mapped punctuation such as square brackets, despite a correct plan. The new route permits the additional physical keys only when the old token maps exactly to the Russian replacement (allowing capitalization and identical already-entered prose delimiters). The confirmed field, focus, selection, length, and single-write checks are unchanged. The bounded fallback read admits the same keys only for the already verified keyboard suffix route; search transactions and protected-field admission are unchanged. Physical input still needs confirmation.
+
+Owner confirmation on the 0.8.60 local build: the reported correction works in Codex. The earlier confirmed 0.8.59 recovery remains available as a local tag.
