@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>KeySail • локальная проверка</title>
+<style>
+body{font:17px system-ui;max-width:760px;margin:2em auto;background:#fafaff;color:#171831}
+section{margin:1em 0;display:grid;grid-template-columns:1fr 1fr;gap:6px;align-items:center}
+input,textarea,[contenteditable]{box-sizing:border-box;font:20px system-ui;border:2px solid #7957de;border-radius:8px;min-height:44px;background:white;padding:6px;white-space:pre-wrap;width:100%}
+label{grid-column:span 2;font-weight:600}output{font-size:14px}button{padding:10px}
+</style>
+<h2>KeySail · проверка редакторов</h2>
+<p>Только тестовые слова. Без отправки и сохранения. Для «Привет » ожидается 7 знаков и курсор 7–7.</p>
+<section><label for="q">Поиск · input</label><input id="q" type="search" autocomplete="off" spellcheck="false"><output></output></section>
+<section><label for="m">Сообщение · textarea</label><textarea rows="1" id="m" spellcheck="false"></textarea><output></output></section>
+<section><label id="r">Сообщение · contenteditable</label><div role="textbox" aria-multiline="true" aria-labelledby="r" contenteditable="true" spellcheck="false"></div><output></output></section>
+<section><label for="controlled">Сообщение · отложенный рендер</label><textarea id="controlled" rows="1" spellcheck="false"></textarea><output></output></section>
+<section><label for="suggest">Поиск · автодополнение</label><input id="suggest" autocomplete="off" spellcheck="false"><output></output></section>
+<section><label id="chatLabel">Отправить сообщение · тестовый чат</label><div id="chat" role="textbox" aria-multiline="true" aria-labelledby="chatLabel" contenteditable="true" spellcheck="false"></div><output></output></section>
+<p id="feed" aria-live="off"></p>
+<button onclick="location.reload()">Сбросить</button>
+<script>
+let tick=0;
+setInterval(()=>{document.querySelector('#feed').textContent='Локальный поток · обновление '+(++tick)},110);
+for(const el of document.querySelectorAll('input,textarea,[contenteditable]')){
+  let inputs=0, renders=0, timer;
+  const draw=()=>{
+    const s=getSelection(), v=el.value??el.textContent;
+    const pos=el.isContentEditable ? (el.contains(s.anchorNode) ? [s.anchorOffset,s.focusOffset] : ['—','—']) : [el.selectionStart,el.selectionEnd];
+    el.nextElementSibling.textContent='Длина '+v.length+' · курсор '+pos.join('–')+' · input '+inputs+' · рендер '+renders;
+  };
+  document.addEventListener('selectionchange',draw);
+  el.addEventListener('input',()=>{
+    inputs++;
+    if(el.id==='chat'){
+      clearTimeout(timer);
+      timer=setTimeout(()=>{
+        if(document.activeElement!==el)return;
+        // Controlled editors can replace text nodes and collapse selection.
+        const s=getSelection(), node=document.createTextNode(el.textContent);
+        el.replaceChildren(node);
+        s.collapse(node,node.length);
+        renders++;draw();
+      },16)
+    }
+    if(el.id==='controlled'){
+      clearTimeout(timer);
+      const next=el.value;
+      timer=setTimeout(()=>{el.value=next;renders++;draw()},16);
+    }
+    if(el.id==='suggest' && el.value==='туув'){el.value+=' for';el.setSelectionRange(4,8)}
+    draw()
+  });
+  setInterval(draw,200);draw();
+}
+</script></html>
