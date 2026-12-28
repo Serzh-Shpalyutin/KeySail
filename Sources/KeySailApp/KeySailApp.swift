@@ -3,6 +3,7 @@ import Translation
 import AppKit
 import Combine
 import KeySailMac
+import KeySailCore
 
 @main
 @MainActor
@@ -21,6 +22,8 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     private let manual = ManualCorrectionController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
+    private var pauseStatusSubscription: AnyCancellable?
+    private var wakeToken: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -34,6 +37,13 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
+        pauseStatusSubscription = manual.$pausedUntil.sink { [weak self] date in
+            self?.updateStatusIcon(pausedUntil: date)
+        }
+        wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.manual.refreshPermission() }
+            }
         manual.refreshPermission()
         showSettings(nil)
     }
@@ -47,7 +57,19 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    func applicationWillTerminate(_ notification: Notification) { manual.disable() }
+    func applicationWillTerminate(_ notification: Notification) {
+        if let wakeToken { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) }
+        manual.disable()
+    }
+
+    private func updateStatusIcon(pausedUntil: Date?) {
+        guard let button = statusItem?.button else { return }
+        button.image = NSImage(systemSymbolName: pausedUntil == nil ? "keyboard" : "pause.circle",
+                              accessibilityDescription: pausedUntil == nil ? "KeySail" : "KeySail на паузе")
+        button.image?.isTemplate = true
+        button.toolTip = pausedUntil.map { "KeySail · пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
+            ?? "KeySail · ЛКМ — настройки, ПКМ — быстрые действия"
+    }
 
     @objc private func statusClicked(_ sender: NSStatusBarButton) {
         if NSApp.currentEvent?.type == .rightMouseUp {
@@ -62,27 +84,44 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.delegate = self
-        let heading = NSMenuItem(title: "KeySail · приложения (бета)", action: nil, keyEquivalent: "")
+        let heading = NSMenuItem(title: manual.pausedUntil.map { "Пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
+            ?? "KeySail · приложения (бета)", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         menu.addItem(heading)
+        menu.addItem(.separator())
+        if manual.isPaused {
+            let resume = NSMenuItem(title: "Возобновить функции", action: #selector(resumeFunctions), keyEquivalent: "")
+            resume.target = self
+            menu.addItem(resume)
+        }
+        let pause = NSMenuItem(title: manual.isPaused ? "Продлить паузу" : "Приостановить функции", action: nil, keyEquivalent: "")
+        let periods = NSMenu()
+        for period in PausePeriod.allCases {
+            let item = NSMenuItem(title: period.title, action: #selector(pauseFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = period.rawValue
+            periods.addItem(item)
+        }
+        pause.submenu = periods
+        menu.addItem(pause)
         menu.addItem(.separator())
         func toggle(_ title: String, action: Selector, checked: Bool, available: Bool = true) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = self
             item.state = checked ? .on : .off
-            item.isEnabled = available
+            item.isEnabled = available && !manual.isPaused
             menu.addItem(item)
         }
-        toggle("Автокоррекция раскладки", action: #selector(toggleAutomatic), checked: manual.automaticEnabled, available: manual.trusted)
-        toggle("Исправление до пробела", action: #selector(toggleEarly), checked: manual.earlyEnabled,
+        toggle("Автокоррекция раскладки", action: #selector(toggleAutomatic), checked: manual.featureSelected(.layout), available: manual.trusted)
+        toggle("Исправление до пробела", action: #selector(toggleEarly), checked: manual.featureSelected(.early),
                available: manual.automaticEnabled && manual.frequencyModelAvailable)
-        toggle("Исправление опечаток", action: #selector(toggleSpelling), checked: manual.spellingEnabled,
+        toggle("Исправление опечаток", action: #selector(toggleSpelling), checked: manual.featureSelected(.spelling),
                available: manual.trusted && manual.frequencyModelAvailable)
-        toggle("Капитализация предложений", action: #selector(toggleCapitalization), checked: manual.capitalizationEnabled, available: manual.trusted)
-        toggle("Автоподмена символов и фраз", action: #selector(toggleSubstitution), checked: manual.substitutionEnabled, available: manual.trusted)
-        toggle("Смена регистра", action: #selector(toggleCase), checked: manual.caseEnabled, available: manual.trusted)
-        toggle("Перевод выделенного текста", action: #selector(toggleTranslation), checked: manual.translationEnabled, available: manual.trusted && manual.translationSupportedOS)
-        toggle("Горячие клавиши", action: #selector(toggleManual), checked: manual.enabled, available: manual.trusted)
+        toggle("Капитализация предложений", action: #selector(toggleCapitalization), checked: manual.featureSelected(.capitalization), available: manual.trusted)
+        toggle("Автоподмена символов и фраз", action: #selector(toggleSubstitution), checked: manual.featureSelected(.substitution), available: manual.trusted)
+        toggle("Смена регистра", action: #selector(toggleCase), checked: manual.featureSelected(.caseChange), available: manual.trusted)
+        toggle("Перевод выделенного текста", action: #selector(toggleTranslation), checked: manual.featureSelected(.translation), available: manual.trusted && manual.translationSupportedOS)
+        toggle("Горячие клавиши", action: #selector(toggleManual), checked: manual.featureSelected(.manualLayout), available: manual.trusted)
         toggle("Обучение на отменах", action: #selector(toggleLearning), checked: manual.learningEnabled)
         toggle("Звук исправления", action: #selector(toggleSound), checked: manual.soundEnabled,
                available: manual.soundAvailable)
@@ -108,6 +147,12 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
     }
+
+    @objc private func pauseFromMenu(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let period = PausePeriod(rawValue: raw) else { return }
+        manual.pauseFunctions(for: period)
+    }
+    @objc private func resumeFunctions() { manual.resumeFunctions() }
 
     @objc private func toggleAutomatic() { manual.setAutomaticEnabled(!manual.automaticEnabled) }
     @objc private func toggleEarly() { manual.setEarlyEnabled(!manual.earlyEnabled) }
@@ -159,7 +204,8 @@ private struct SettingsPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header.padding(.horizontal, 24).padding(.top, 21).padding(.bottom, 18)
+            header.padding(.horizontal, 24).padding(.top, 21).padding(.bottom, 12)
+            pauseControls.padding(.horizontal, 24).padding(.bottom, 14)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
@@ -182,27 +228,27 @@ private struct SettingsPanel: View {
                     section("Автокоррекция", icon: "arrow.left.arrow.right") {
                         setting("Автоматическая смена раскладки",
                                 detail: "Исправлять слова после пробела",
-                                value: Binding(get: { manual.automaticEnabled }, set: manual.setAutomaticEnabled))
+                                value: Binding(get: { manual.featureSelected(.layout) }, set: manual.setAutomaticEnabled))
                         divider
                         setting("Раннее исправление",
                                 detail: "Не ждать пробела при уверенном распознавании",
-                                value: Binding(get: { manual.earlyEnabled }, set: manual.setEarlyEnabled),
+                                value: Binding(get: { manual.featureSelected(.early) }, set: manual.setEarlyEnabled),
                                 available: manual.automaticEnabled && manual.frequencyModelAvailable)
                         divider
                         setting("Исправление опечаток",
                                 detail: "Орфография RU/EN после пробела, без смены языка",
-                                value: Binding(get: { manual.spellingEnabled }, set: manual.setSpellingEnabled),
+                                value: Binding(get: { manual.featureSelected(.spelling) }, set: manual.setSpellingEnabled),
                                 available: manual.trusted && manual.frequencyModelAvailable)
                         SpellingPreview(manual: manual)
                         divider
                         setting("Капитализация предложений",
                                 detail: manual.firstLetterInputReady ? "RU/EN · первая буква в пустом чате без выделения" : "Заглавная в начале предложения · RU/EN",
-                                value: Binding(get: { manual.capitalizationEnabled }, set: manual.setCapitalizationEnabled),
+                                value: Binding(get: { manual.featureSelected(.capitalization) }, set: manual.setCapitalizationEnabled),
                                 available: manual.trusted)
                         divider
                         setting("Автоподмена символов и фраз",
                                 detail: "Свои комбинации после пробела",
-                                value: Binding(get: { manual.substitutionEnabled }, set: manual.setSubstitutionEnabled),
+                                value: Binding(get: { manual.featureSelected(.substitution) }, set: manual.setSubstitutionEnabled),
                                 available: manual.trusted)
                         HStack(alignment: .center) {
                             Text("\(manual.substitutionRules.count) правил").font(.caption).foregroundStyle(.secondary)
@@ -262,7 +308,7 @@ private struct SettingsPanel: View {
                     section("Горячие клавиши", icon: "command") {
                         setting("Ручное исправление и отмена",
                                 detail: "Для выделенного текста или последнего слова",
-                                value: Binding(get: { manual.enabled }, set: manual.setEnabled))
+                                value: Binding(get: { manual.featureSelected(.manualLayout) }, set: manual.setEnabled))
                         divider
                         HStack(spacing: 20) {
                             shortcut("Исправить", keys: manual.shortcutKeys(.convert))
@@ -272,7 +318,7 @@ private struct SettingsPanel: View {
                         divider
                         setting("Смена регистра",
                                 detail: "ВЕРХНИЙ / нижний регистр выделения · \(manual.shortcutText(.changeCase))",
-                                value: Binding(get: { manual.caseEnabled }, set: manual.setCaseEnabled),
+                                value: Binding(get: { manual.featureSelected(.caseChange) }, set: manual.setCaseEnabled),
                                 available: manual.trusted)
                         divider
                         HStack(spacing: 10) {
@@ -296,7 +342,7 @@ private struct SettingsPanel: View {
                     section("Перевод текста", icon: "character.bubble") {
                         setting("Перевод выделенного текста",
                                 detail: "Русский ↔ English · локально · \(manual.shortcutText(.translate))",
-                                value: Binding(get: { manual.translationEnabled }, set: manual.setTranslationEnabled),
+                                value: Binding(get: { manual.featureSelected(.translation) }, set: manual.setTranslationEnabled),
                                 available: manual.trusted && manual.translationSupportedOS)
                         divider
                         HStack(spacing: 10) {
@@ -377,6 +423,7 @@ private struct SettingsPanel: View {
                     }
                 }.padding(.horizontal, 24).padding(.vertical, 16)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(manual.isPaused)
             }
             Divider()
             HStack(spacing: 7) {
@@ -435,19 +482,48 @@ private struct SettingsPanel: View {
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 5) {
                 HStack(spacing: 5) {
-                    Circle().fill((manual.automaticEnabled || manual.spellingEnabled || manual.capitalizationEnabled || manual.substitutionEnabled) ? Color.green : Color.secondary.opacity(0.65))
+                    Circle().fill(statusColor)
                         .frame(width: 7, height: 7)
-                    Text((manual.automaticEnabled || manual.spellingEnabled || manual.capitalizationEnabled || manual.substitutionEnabled) ? "Активен" : "На паузе")
+                    Text(manual.isPaused ? "На паузе" : (manual.enabled ? "Активен" : "Выключен"))
                         .font(.caption.weight(.medium))
                 }
-                .foregroundStyle((manual.automaticEnabled || manual.spellingEnabled || manual.capitalizationEnabled || manual.substitutionEnabled) ? Color.green : Color.secondary)
+                .foregroundStyle(statusColor)
                 .padding(.horizontal, 9).padding(.vertical, 5)
-                .background(((manual.automaticEnabled || manual.spellingEnabled || manual.capitalizationEnabled || manual.substitutionEnabled) ? Color.green : Color.secondary).opacity(0.12), in: Capsule())
-                Text(manual.spellingEnabled ? "Орфография включена" : "Орфография выключена")
+                .background(statusColor.opacity(0.12), in: Capsule())
+                Text(manual.isPaused ? "Настройки сохранены" : (manual.spellingEnabled ? "Орфография включена" : "Орфография выключена"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var statusColor: Color { manual.isPaused ? .orange : (manual.enabled ? .green : .secondary) }
+
+    private var pauseControls: some View {
+        HStack(spacing: 12) {
+            Image(systemName: manual.isPaused ? "pause.circle.fill" : "timer")
+                .font(.system(size: 18)).foregroundStyle(manual.isPaused ? Color.orange : Color.secondary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(manual.pausedUntil.map { "Пауза до " + $0.formatted(date: .abbreviated, time: .shortened) }
+                    ?? "Временная пауза").font(.subheadline.weight(.medium))
+                Text(manual.isPaused ? "Возобновится автоматически, настройки сохранены." : "Приостановить все исправления и горячие клавиши.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            if manual.isPaused {
+                Button("Возобновить") { manual.resumeFunctions() }
+                    .controlSize(.small).buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Возобновить функции")
+            }
+            Menu(manual.isPaused ? "Продлить" : "Приостановить") {
+                ForEach(PausePeriod.allCases) { period in
+                    Button(period.title) { manual.pauseFunctions(for: period) }
+                }
+            }.controlSize(.small).fixedSize()
+                .accessibilityLabel(manual.isPaused ? "Продлить паузу" : "Приостановить функции")
+        }
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var divider: some View { Divider().padding(.horizontal, 12) }

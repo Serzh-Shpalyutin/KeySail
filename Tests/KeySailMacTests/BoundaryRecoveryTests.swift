@@ -147,6 +147,41 @@ struct BoundaryRecoveryTests {
         }
     }
 
+    @Test func timedPauseStopsInputAndRestoresExactSelection() throws {
+        let e = LocalEditor()
+        var sounds = 0
+        let c = ManualCorrectionController(editor: e, model: try requireModel(),
+            features: [.manualLayout, .layout, .early, .capitalization], onSuccessfulEdit: { sounds += 1 })
+        c.pauseFunctions(for: .thirtyMinutes)
+        #expect(c.isPaused && !c.enabled && !c.automaticEnabled && !c.earlyEnabled)
+        #expect(c.featureSelected(.layout) && c.featureSelected(.capitalization) && !c.featureSelected(.spelling))
+        c.setSpellingEnabled(true)
+        c.setEnabled(true)
+        #expect(!c.spellingEnabled && !c.enabled)
+        e.open("туув ")
+        space(c)
+        #expect(e.view.string == "туув " && e.reads == 0 && e.writes == 0 && sounds == 0)
+        c.pauseFunctions(for: .twoHours)
+        #expect(c.featureSelected(.layout) && !c.featureSelected(.spelling))
+        c.resumeFunctions()
+        #expect(!c.isPaused && c.enabled && c.automaticEnabled && c.earlyEnabled && c.capitalizationEnabled && !c.spellingEnabled)
+        space(c)
+        #expect(e.view.string == "Need " && e.writes == 1 && sounds == 1)
+    }
+
+    @Test func automaticTimerResumesWithoutUserAction() async throws {
+        let e = LocalEditor()
+        let c = try controller(e)
+        c.pauseFunctions(until: Date().addingTimeInterval(0.15))
+        #expect(c.isPaused && !c.enabled)
+        // Other MainActor fixtures may run before the timer task gets a turn.
+        for _ in 0..<20 {
+            if !c.isPaused { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(!c.isPaused && c.enabled && c.automaticEnabled)
+    }
+
     @Test func monitorIgnoresOwnRepeatedAndModifiedSpacesThenAcceptsFreshInput() throws {
         let e = LocalEditor()
         let c = try controller(e)
