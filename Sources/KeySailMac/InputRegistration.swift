@@ -12,7 +12,8 @@ protocol RegisteredShortcuts: AnyObject {
 extension HotKeys: RegisteredShortcuts {}
 
 public enum ShortcutCapture: Equatable {
-    case cancelled, invalid, chord(ShortcutChord)
+    case cancelled, invalid
+    case chord(ShortcutChord)
 }
 
 /// A Carbon registration and its foreground observer have the same lifetime.
@@ -33,17 +34,21 @@ final class InputRegistration {
     var active: Bool { hotKeys != nil }
     var bindings: Bindings { shortcutStore.bindings }
 
-    init(defaults: UserDefaults, center: NotificationCenter = NSWorkspace.shared.notificationCenter,
-         canRegister: @escaping (ShortcutChord, ShortcutAction) -> Bool = { HotKeys.canRegister($0, action: $1) },
-         install: @escaping Install = { try HotKeys(bindings: $0, handle: $1) }) {
+    init(
+        defaults: UserDefaults, center: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        canRegister: @escaping (ShortcutChord, ShortcutAction) -> Bool = { HotKeys.canRegister($0, action: $1) },
+        install: @escaping Install = { try HotKeys(bindings: $0, handle: $1) }
+    ) {
         shortcutStore = ShortcutStore(defaults: defaults)
         self.center = center
         self.install = install
         self.canRegister = canRegister
     }
 
-    func start(features: Set<AppFeature>, handle: @escaping (ShortcutAction) -> Void,
-               activated: @escaping @MainActor () -> Void) throws {
+    func start(
+        features: Set<AppFeature>, handle: @escaping (ShortcutAction) -> Void,
+        activated: @escaping @MainActor () -> Void
+    ) throws {
         guard !active, !recording else { throw HotKeys.Failure.registration }
         generation &+= 1
         let current = generation
@@ -51,8 +56,10 @@ final class InputRegistration {
             guard let self, self.generation == current, self.active, !self.recording else { return }
             handle(action)
         }
-        activation = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
-                                        object: nil, queue: .main) { [weak self] _ in
+        activation = center.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard self?.generation == current else { return }
                 activated()
@@ -97,7 +104,9 @@ final class InputRegistration {
     func captureLocal(_ result: @escaping (ShortcutCapture) -> Void) -> Bool {
         guard recording, capture == nil else { return false }
         capture = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let code = event.keyCode, flags = event.modifierFlags, repeating = event.isARepeat
+            let code = event.keyCode
+            let flags = event.modifierFlags
+            let repeating = event.isARepeat
             let consumed = MainActor.assumeIsolated {
                 guard self?.recording == true else { return false }
                 if !repeating { result(Self.decode(code: code, flags: flags)) }
@@ -147,8 +156,11 @@ final class InputRegistration {
             return "Нужно уникальное сочетание минимум с двумя модификаторами."
         }
         if let chord, bindings[action] != chord,
-           (!active || activeShortcuts(next, features: features)[action] == nil),
-           !canRegister(chord, action) { return "Сочетание занято системой или другим приложением." }
+            !active || activeShortcuts(next, features: features)[action] == nil,
+            !canRegister(chord, action)
+        {
+            return "Сочетание занято системой или другим приложением."
+        }
         return installShortcuts(next, features: features)
     }
 
@@ -161,8 +173,7 @@ final class InputRegistration {
             return "Не удалось восстановить клавиши. Режимы приостановлены; включи их заново."
         } catch { return "Сочетание занято системой или другим приложением. Прежние клавиши сохранены." }
         guard shortcutStore.save(next) else {
-            do { try hotKeys?.replace(activeShortcuts(bindings, features: features)) }
-            catch { stop() }
+            do { try hotKeys?.replace(activeShortcuts(bindings, features: features)) } catch { stop() }
             return "Не удалось сохранить сочетания."
         }
         return nil

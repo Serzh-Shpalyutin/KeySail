@@ -2,6 +2,7 @@ import AppKit
 import Carbon
 import KeySailCore
 import Testing
+
 @testable import KeySailMac
 
 @MainActor
@@ -36,17 +37,20 @@ private final class RegistrationFixture: RegisteredShortcuts {
     var removed = 0
     var taps: [FixtureTap] = []
     var interval = Duration.seconds(30)
-    lazy var input = InputMonitor(subscribe: { [unowned self] receive in
-        subscriptions.append(receive)
-        guard !rejectMonitor else { return nil }
-        return { [weak self] in self?.removed += 1 }
-    }, makeTap: { [unowned self] passive, _, witness, _ in
-        let tap = FixtureTap(passive, witness)
-        taps.append(tap)
-        return tap
-    })
+    lazy var input = InputMonitor(
+        subscribe: { [unowned self] receive in
+            subscriptions.append(receive)
+            guard !rejectMonitor else { return nil }
+            return { [weak self] in self?.removed += 1 }
+        },
+        makeTap: { [unowned self] passive, _, witness, _ in
+            let tap = FixtureTap(passive, witness)
+            taps.append(tap)
+            return tap
+        })
 
-    lazy var registration = InputRegistration(defaults: defaults, center: center,
+    lazy var registration = InputRegistration(
+        defaults: defaults, center: center,
         canRegister: { [unowned self] _, _ in free },
         install: { [unowned self] bindings, handle in
             actions.append(handle)
@@ -72,9 +76,10 @@ private final class RegistrationFixture: RegisteredShortcuts {
 
     func controller(_ features: Set<AppFeature>) -> ManualCorrectionController {
         preferences.save(features)
-        return ManualCorrectionController(editor: editor, model: nil, features: [], defaults: defaults,
-                                          registration: registration, input: input,
-                                          permissions: PermissionMonitor(interval: interval, listen: { [unowned self] in listen }))
+        return ManualCorrectionController(
+            editor: editor, model: nil, features: [], defaults: defaults,
+            registration: registration, input: input,
+            permissions: PermissionMonitor(interval: interval, listen: { [unowned self] in listen }))
     }
 
     func finish(_ controller: ManualCorrectionController) {
@@ -265,7 +270,8 @@ struct InputRegistrationTests {
         #expect(c.beginShortcutRecording())
         f.editor.trusted = false
         #expect(!c.endShortcutRecording())
-        #expect(!f.registration.active && f.keys.isEmpty && f.preferences.saved == [.manualLayout, .layout, .caseChange])
+        #expect(
+            !f.registration.active && f.keys.isEmpty && f.preferences.saved == [.manualLayout, .layout, .caseChange])
     }
 
     @Test func permissionWatchRecoversWithoutMenuAndStopsOnShutdown() async throws {
