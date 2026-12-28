@@ -9,6 +9,15 @@ case "$mode" in
         unset KEYSAIL_BUNDLE_ID
         suffix="-local-preview"
         ;;
+    --unnotarized)
+        # Separate community build; do not redistribute the private
+        # development identity or alter the installed development app.
+        export KEYSAIL_DISTRIBUTION=0
+        export KEYSAIL_SIGN_IDENTITY=-
+        export KEYSAIL_BUNDLE_ID="${KEYSAIL_BUNDLE_ID:-local.keysail.community}"
+        [[ "$KEYSAIL_BUNDLE_ID" != "local.keysail.development" ]] || { echo "Use a separate bundle identifier" >&2; exit 2; }
+        suffix="-unnotarized"
+        ;;
     --release)
         : "${KEYSAIL_SIGN_IDENTITY:?Set the Developer ID Application signing identity}"
         : "${KEYSAIL_BUNDLE_ID:?Set the permanent production bundle identifier}"
@@ -19,7 +28,7 @@ case "$mode" in
         export KEYSAIL_DISTRIBUTION=1
         suffix=""
         ;;
-    *) echo "Use --preview or --release" >&2; exit 2 ;;
+    *) echo "Use --preview, --unnotarized or --release" >&2; exit 2 ;;
 esac
 export KEYSAIL_SIGN_IDENTITY KEYSAIL_BUNDLE_ID KEYSAIL_ISSUES_URL
 # Xcode provides notarytool and stapler; respect the caller's selected toolchain.
@@ -44,6 +53,15 @@ cat > "$stage/payload/Как установить.txt" <<'NOTE'
 NOTE
 if [[ "$mode" == --preview ]]; then
     printf '\nЛОКАЛЬНАЯ ПРОБНАЯ СБОРКА. Не для распространения: подпись разработки, без нотарификации Apple.\n' >> "$stage/payload/Как установить.txt"
+elif [[ "$mode" == --unnotarized ]]; then
+    cat >> "$stage/payload/Как установить.txt" <<'NOTE'
+
+Пробная сборка для Apple Silicon. Проверена на macOS 27.
+Приложение имеет техническую подпись ad hoc, но не подписано Developer ID
+и не нотарифицировано Apple. Gatekeeper может отказать в запуске.
+Не отключайте системные средства защиты. Проверяйте источник и SHA-256
+перед установкой. Подробнее: https://support.apple.com/102445
+NOTE
 fi
 candidate="$stage/KeySail.dmg"
 hdiutil create -quiet -volname KeySail -srcfolder "$stage/payload" -fs HFS+ -format UDZO "$candidate"

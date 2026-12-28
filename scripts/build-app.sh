@@ -28,11 +28,12 @@ cp Data/LanguageModel/Context.ksx "$app/Contents/Resources/Context.ksx"
 cp Data/LanguageModel/LICENSE.txt "$app/Contents/Resources/LanguageModel-LICENSE.txt"
 cp Data/LanguageModel/NOTICE.md "$app/Contents/Resources/LanguageModel-NOTICE.md"
 # The local development certificate keeps the same designated requirement
-# between builds. Explicit ad-hoc override is only for a fresh machine/preview.
+# between builds. Ad hoc signing is used only for source builds and the
+# explicitly marked unnotarized community artifact.
 identity="${KEYSAIL_SIGN_IDENTITY:-KeySail Development}"
 if [[ "$identity" == "KeySail Development" ]]; then
     if ! security find-identity -v -p codesigning | grep -F -- "$identity" >/dev/null; then
-        echo "Code signing identity '$identity' not available. Set KEYSAIL_SIGN_IDENTITY=- only for an ad-hoc preview." >&2
+        echo "Code signing identity '$identity' not available. Set KEYSAIL_SIGN_IDENTITY=- for an ad-hoc build from source." >&2
         exit 1
     fi
 fi
