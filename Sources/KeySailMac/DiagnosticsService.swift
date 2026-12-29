@@ -22,19 +22,22 @@ final class DiagnosticsService {
     }
 
     /// User-entered test phrases only. Never read or edit the foreground app.
-    func previewSpelling(_ phrase: String, coordinator: CorrectionCoordinator) -> String? {
+    func previewSpelling(
+        _ phrase: String, planner: SpellingPlanner, lexicon: some SpellingLexicon,
+        exclusions: (InputLanguage) -> Set<String>
+    ) -> String? {
         let text = phrase.trimmingCharacters(in: .whitespacesAndNewlines) + " "
         let cursor = text.utf16.count
         guard cursor <= ManualEditPlanner.lookBehind else { return nil }
         for language in InputLanguage.allCases {
-            let excluded = coordinator.exclusions(in: language)
+            let excluded = exclusions(language)
             let edit =
-                coordinator.spellingPlanner.completedWord(
+                planner.completedWord(
                     text, start: 0, cursor: cursor, source: language,
-                    lexicon: coordinator.userLexicon, exclusions: excluded)
-                ?? coordinator.spellingPlanner.previousWord(
+                    lexicon: lexicon, exclusions: excluded)
+                ?? planner.previousWord(
                     text, start: 0, cursor: cursor, boundary: 0...cursor,
-                    source: language, lexicon: coordinator.userLexicon, exclusions: excluded)
+                    source: language, lexicon: lexicon, exclusions: excluded)
             if let edit {
                 return (String(text.dropLast()) as NSString).replacingCharacters(
                     in: NSRange(location: edit.span.location, length: edit.span.length), with: edit.replacement)

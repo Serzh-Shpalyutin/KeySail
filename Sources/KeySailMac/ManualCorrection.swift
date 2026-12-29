@@ -972,7 +972,8 @@ public final class ManualCorrectionController: ObservableObject {
     }
 
     public func previewSpelling(_ phrase: String) -> String? {
-        diagnostics.previewSpelling(phrase, coordinator: coordinator)
+        diagnostics.previewSpelling(phrase, planner: coordinator.spellingPlanner,
+                                    lexicon: coordinator.userLexicon, exclusions: coordinator.exclusions)
     }
 
     public func testBrowserSearch() {

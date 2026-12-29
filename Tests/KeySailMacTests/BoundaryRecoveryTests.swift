@@ -708,6 +708,30 @@ struct BoundaryRecoveryTests {
         #expect(e.reads == 0 && e.writes == 0)
     }
 
+    @Test func spellingPreviewUsesThePlannerAndRespectsExclusions() throws {
+        struct Responses: SpellingLexicon {
+            func status(of word: String, in language: InputLanguage) -> WordStatus {
+                ["привет", "пресет", "receive"].contains(word) ? .known : .unknown
+            }
+            func suggestions(for word: String, in language: InputLanguage) -> [String] {
+                language == .russian ? ["пресет", "привет"] : ["receive"]
+            }
+            func correction(for word: String, in language: InputLanguage) -> String? {
+                language == .russian ? "привет" : "receive"
+            }
+        }
+        let service = DiagnosticsService(delay: .zero)
+        let planner = SpellingPlanner(model: try requireModel())
+        func preview(_ phrase: String, excluding: Set<String> = []) -> String? {
+            service.previewSpelling(phrase, planner: planner, lexicon: Responses()) { _ in excluding }
+        }
+        #expect(preview("превет") == "привет")
+        #expect(preview("recieve") == "receive")
+        #expect(preview("превет", excluding: ["превет"]) == nil)
+        #expect(preview("превет", excluding: ["привет"]) == nil)
+        #expect(preview("user@recieve.org") == nil)
+    }
+
     @Test func settingsPreviewsNeedNoEditorAccess() throws {
         let e = LocalEditor()
         e.trusted = false
@@ -715,7 +739,9 @@ struct BoundaryRecoveryTests {
         let c = ManualCorrectionController(editor: e, model: try requireModel(), features: [])
         #expect(c.previewAutomatic("туув", source: .russian) == "need")
         #expect(c.previewAutomatic("ghbdtn", source: .english) == "привет")
-        #expect(c.previewSpelling("превет") == "привет")
+        // Exercise the public entry point with real AppKit dictionaries. The
+        // live "превет" check also remains mandatory in SpellingTests.
+        #expect(c.previewSpelling("Замечтательно") == "Замечательно")
         #expect(c.previewSpelling("recieve") == "receive")
         #expect(e.reads == 0 && e.revokedAccesses == 0 && e.writes == 0)
     }

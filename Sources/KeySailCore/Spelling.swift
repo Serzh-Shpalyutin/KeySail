@@ -141,6 +141,10 @@ public struct SpellingPlanner: Sendable {
         let neighbours = index.neighbours(of: lower, allowTwo: !attested && !titleKnown && status == .unknown)
         let candidates = Set(system + neighbours + [native].compactMap { $0 })
 
+        // System rank and automatic correction can come from the same provider.
+        // Keep a separate veto from corpus evidence, including plausible neighbours
+        // that fail the stricter checks for actually writing a replacement.
+        var strongestSingleEdit: Int?
         func rankCandidate(_ candidate: String) -> Candidate? {
             guard candidate != lower, !exclusions.contains(candidate),
                   let shape = UserDictionaryEntry(candidate, kind: .word), shape.language == source,
@@ -165,6 +169,7 @@ public struct SpellingPlanner: Sendable {
             let context = [left, right].reduce(0) { $0 + ($1 >= 5 ? 13 : $1 >= 2 ? 7 : 0) }
             let mechanical = edit == .repeatedLetter || edit == .transposition
             let family = noun && (written > 0 || (tail == 0 && edit == .insertionDeletion))
+            let evidence = max(min(50, frequency), family ? 51 : written >= 3 ? 44 : 34)
             let trusted = written >= 2 || family || frequency >= 42
             let strong = approved && rank == 0
             var eligible = true
@@ -181,6 +186,17 @@ public struct SpellingPlanner: Sendable {
                       let pair = zip(input, letters).first(where: { $0 != $1 }),
                       SpellingKeyboard.nearby(pair.0, pair.1) {
                 bonus += 4
+            }
+            // Repetition and transposition are both mechanical. Distinguish
+            // forms with broad written support without favouring a particular
+            // keyboard mapping or allowing one extremely common word to dominate.
+            let localScore = evidence + (mechanical ? Typo.transposition.rawValue : edit?.rawValue ?? 0)
+                + (written >= 10 ? 6 : written >= 2 ? 3 : 0)
+            // A shortening already loses to an attested full-length alternative
+            // in winner(). It must not also veto that alternative here.
+            if edit != nil, letters.count >= input.count || mechanical,
+               frequency >= 32 || written > 0 || family {
+                strongestSingleEdit = max(strongestSingleEdit ?? localScore, localScore)
             }
             if !custom {
                 guard trusted || frequency >= 32 || written > 0 || tail >= 10 ||
@@ -224,14 +240,25 @@ public struct SpellingPlanner: Sendable {
             if approved && edit == .insertionDeletion && input.count < letters.count { bonus += 2 }
             // Cap the advantage of common short words. Keep plausible alternatives
             // in the competition even when they cannot trigger a replacement.
-            let evidence = max(min(50, frequency), family ? 51 : written >= 3 ? 44 : 34)
             let score = (custom ? 74 : evidence) + bonus + context + (approved ? 8 : 0)
                 + (rank.map { max(0, 7 - $0 * 2) } ?? 0) + (written >= 2 ? 3 : 0)
             return Candidate(word: rendered, score: score, eligible: eligible, edit: edit,
-                             validated: validated, context: context, evidence: evidence)
+                             validated: validated, context: context, evidence: evidence, localScore: localScore)
         }
         let ranked = candidates.compactMap(rankCandidate)
         guard let best = Self.winner(ranked, original: original) else { return nil }
+        // Veto only after ranking. Dropping a weak winner from the candidate
+        // pool could silently promote a different, less reliable word.
+        // An inflection can share a suffix with an unrelated word. Without
+        // context or a matching suggestion, require an intact stem anchor.
+        if best.edit == nil, best.context == 0 {
+            let word = best.word.lowercased()
+            guard word.prefix(2) == lower.prefix(2) || native == word || system.contains(word) else { return nil }
+        }
+        if let strongestSingleEdit, best.context == 0,
+           !lexicon.isCustomWord(best.word.lowercased(), in: source) {
+            guard best.edit != nil, best.localScore >= strongestSingleEdit else { return nil }
+        }
         // An isolated Russian stem can fit several grammatical forms. If a
         // competing ending is more common, wait for a phrase that disambiguates it.
         if source == .russian, best.edit == .substitution, best.context == 0,
@@ -259,6 +286,7 @@ public struct SpellingPlanner: Sendable {
         let validated: Bool
         let context: Int
         let evidence: Int
+        let localScore: Int
         var distance: Int { edit == nil ? 2 : 1 }
     }
 

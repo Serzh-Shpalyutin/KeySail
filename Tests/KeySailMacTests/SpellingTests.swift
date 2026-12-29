@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 import KeySailCore
-import KeySailMac
+@testable import KeySailMac
 
 @MainActor
 struct SpellingTests {
@@ -41,6 +41,14 @@ struct SpellingTests {
         }
         print("SPELL hits=\(hits)/\(examples.count)")
         #expect(hits == examples.count)
+        // Keep the original public preview assertion alongside the live
+        // dictionary checks. No retries or alternate answers are accepted.
+        let editor = LocalEditor()
+        editor.trusted = false
+        editor.secure = true
+        let c = ManualCorrectionController(editor: editor, model: model, features: [])
+        #expect(c.previewSpelling("превет") == "привет")
+        #expect(editor.reads == 0 && editor.revokedAccesses == 0 && editor.writes == 0)
         let text = "Замечтательно! "
         let result = planner.completedWord(text, start: 0, cursor: text.utf16.count, source: .russian, lexicon: lexicon)
         let correction = try #require(result)

@@ -85,7 +85,9 @@ struct SpellingBenchmarkTests {
                         if result == String(word) { stats[id][1] += 1 }
                         else if let result {
                             stats[id][2] += 1
-                            if verbose { print("OTHER", group, id, input, word, result) }
+                            // Report the synthetic case even on a standard CI run.
+                            // No dictionary contents or editor input are logged.
+                            if id < 4 || verbose { print("OTHER", group, language, id, input, word, result) }
                         }
                     }
                 }
