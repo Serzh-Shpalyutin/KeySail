@@ -36,10 +36,10 @@ macOS запомнит исключение для этой сборки. Отк
 ```sh
 ./scripts/test-core.sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer KEYSAIL_BUILD_PATH=.build-xcode ./scripts/build-app.sh
-open .artifacts/KeySail.app
+open .artifacts/development/KeySail.app
 ```
 
-Package.swift открывается в Xcode. После первоначальной настройки Xcode доступна также стандартная команда `swift test`. Скрипт подписывает локальное .app сертификатом KeySail Development (пользовательская связка ключей, политика codeSign). Это сертификат только для разработки на этом Mac, не для распространения. На другой машине для предпросмотра можно явно выбрать KEYSAIL_SIGN_IDENTITY=-, но ad-hoc подпись меняет идентичность после каждой сборки. Текущий релиз имеет подпись ad hoc без Developer ID и нотарификации; для полностью подписанного распространения требуется Developer ID и нотарификация. Не обходить Gatekeeper или TCC.
+Перед повторной сборкой завершите KeySail, сохранив открытый скриншот. Путь dev-сборки не меняется. Package.swift открывается в Xcode. После первоначальной настройки Xcode доступна также стандартная команда `swift test`. Скрипт подписывает локальное .app сертификатом KeySail Development (пользовательская связка ключей, политика codeSign). Это сертификат только для разработки на этом Mac, не для распространения. На другой машине для предпросмотра можно явно выбрать KEYSAIL_SIGN_IDENTITY=-, но ad-hoc подпись меняет идентичность после каждой сборки. Текущий релиз имеет подпись ad hoc без Developer ID и нотарификации; для полностью подписанного распространения требуется Developer ID и нотарификация. Не обходить Gatekeeper или TCC.
 
 [Архитектура](docs/ARCHITECTURE.md) · [Исследование аналогов](docs/REFERENCES.md)
 

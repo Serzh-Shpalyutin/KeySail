@@ -13,6 +13,35 @@ fi
 if [[ "$developer_tools" == 0 && "$configuration" != release ]]; then
     echo "User-facing binaries must use the release configuration" >&2; exit 2
 fi
+# Local development has one permanent bundle path. Retain the same
+# bundle identifier and signing identity; never run versioned staging copies
+# just to test a new build. Explicit custom or distribution paths are preserved.
+stable_dev=0
+if [[ -z "${KEYSAIL_APP_DIR:-}" && "$developer_tools" == 1 && "${KEYSAIL_BUNDLE_ID:-local.keysail.development}" == local.keysail.development ]]; then
+    stable_dev=1
+    target_dir="$PWD/.artifacts/development"
+else
+    target_dir="${KEYSAIL_APP_DIR:-$PWD/.artifacts}"
+fi
+mkdir -p "$target_dir"
+target_dir="$(cd "$target_dir" && pwd -P)"
+target_app="$target_dir/KeySail.app"
+
+ensure_stopped() {
+    # Never overwrite the executable or resources of a running app.
+    local processes
+    processes="$(ps -axo command=)" || { echo "Cannot verify whether KeySail is running." >&2; exit 2; }
+    if printf '%s\n' "$processes" | awk -v executable="$target_app/Contents/MacOS/KeySail" '
+        { sub(/^[[:space:]]+/, "", $0) }
+        $0 == executable || index($0, executable " ") == 1 { found = 1 }
+        END { exit !found }
+    '; then
+        echo "Quit KeySail before replacing $target_app (save any open screenshot first)." >&2
+        exit 2
+    fi
+}
+ensure_stopped
+
 swift_args=(-c "$configuration" --scratch-path "$scratch")
 if [[ "$developer_tools" == 1 && "$configuration" == release ]]; then
     swift_args+=(-Xswiftc -DKEYSAIL_DEVELOPER_TOOLS)
@@ -20,7 +49,14 @@ fi
 swift build "${swift_args[@]}" --product KeySail
 bin_dir="$(swift build "${swift_args[@]}" --show-bin-path)"
 bin="$bin_dir/KeySail"
-app="${KEYSAIL_APP_DIR:-$PWD/.artifacts}/KeySail.app"
+if [[ "$stable_dev" == 1 ]]; then
+    # Stage and sign the new bundle completely before replacing the old one.
+    stage="$(mktemp -d "$target_dir/.build.XXXXXX")"
+    trap 'rm -rf -- "$stage"' EXIT
+    app="$stage/KeySail.app"
+else
+    app="$target_app"
+fi
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/KeySail"
 # Sparkle is a versioned dynamic framework; ditto preserves symlinks.
@@ -87,4 +123,23 @@ else
     codesign --force --sign "$identity" --timestamp=none "$app"
 fi
 codesign --verify --deep --strict "$app"
+if [[ "$stable_dev" == 1 ]]; then
+    ensure_stopped
+    backup=""
+    if [[ -e "$target_app" ]]; then
+        mkdir -p "$PWD/.artifacts/development-history"
+        backup=$(mktemp -d "$PWD/.artifacts/development-history/previous.XXXXXX")
+        mv "$target_app" "$backup/KeySail.app"
+    fi
+    if ! mv "$app" "$target_app"; then
+        if [[ -n "$backup" ]]; then mv "$backup/KeySail.app" "$target_app"; fi
+        exit 1
+    fi
+    if ! codesign --verify --deep --strict "$target_app"; then
+        mv "$target_app" "$stage/KeySail.app"
+        if [[ -n "$backup" ]]; then mv "$backup/KeySail.app" "$target_app"; fi
+        exit 1
+    fi
+    app="$target_app"
+fi
 echo "$app"

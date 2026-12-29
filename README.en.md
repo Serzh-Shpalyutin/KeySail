@@ -90,10 +90,10 @@ From the repository root:
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 swift test --scratch-path .build-xcode --jobs 2 --no-parallel
 KEYSAIL_BUILD_PATH=.build-xcode KEYSAIL_SIGN_IDENTITY=- ./scripts/build-app.sh release
-open .artifacts/KeySail.app
+open .artifacts/development/KeySail.app
 ```
 
-This produces an ad-hoc-signed local application, not a notarized distribution. For community DMG packaging:
+Quit KeySail before rebuilding; development builds reuse the same bundle path. This produces an ad-hoc-signed local application, not a notarized distribution. For community DMG packaging:
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer ./scripts/package-dmg.sh --unnotarized
