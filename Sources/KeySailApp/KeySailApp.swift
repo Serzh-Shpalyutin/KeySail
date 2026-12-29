@@ -33,7 +33,10 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        screenshots.onPresent = { [weak self] window in self?.present(window) }
+        screenshots.onPresent = { window in
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
         screenshots.onClose = { [weak self] in self?.restoreAccessoryIfIdle() }
         manual.onScreenshotRequested = { [weak self] in self?.takeScreenshot() }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

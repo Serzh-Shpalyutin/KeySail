@@ -86,23 +86,34 @@ public final class ScreenshotController: NSObject, NSWindowDelegate {
 
     private func open(_ image: CGImage) {
         let doc = CaptureDocument(image: image)
-        let window = NSWindow(contentViewController: NSHostingController(rootView: CaptureEditor(document: doc)))
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main
+        let frame = screen?.frame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let window = CapturePanel(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentViewController = NSHostingController(rootView: CaptureEditor(
+            document: doc, backingScale: screen?.backingScaleFactor ?? 1,
+            close: { [weak self] in self?.closeEditor() }
+        ))
         window.title = "KeySail · Скриншот"
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false
         window.delegate = self
-        let available = (NSScreen.main?.visibleFrame.size ?? CGSize(width: 1200, height: 800))
-        window.contentMinSize = CGSize(width: 650, height: 420)
-        window.setContentSize(CGSize(width: min(1050, available.width * 0.9),
-                                     height: min(720, available.height * 0.85)))
-        window.center()
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.level = .floating
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.setFrame(frame, display: true)
         self.document = doc
         self.editorWindow = window
         onPresent?(window)
     }
 
+    private func closeEditor() {
+        guard let window = editorWindow, windowShouldClose(window) else { return }
+        window.close()
+    }
+
     public func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard document?.hasUnexportedChanges == true else { return true }
+        guard document?.hasUnexportedChanges == true, document?.marks.isEmpty == false else { return true }
         let alert = NSAlert()
         alert.messageText = "Закрыть несохранённый скриншот?"
         alert.informativeText = "Изображение и аннотации будут удалены из памяти."
@@ -122,4 +133,10 @@ public final class ScreenshotController: NSObject, NSWindowDelegate {
         alert.messageText = message
         alert.runModal()
     }
+}
+
+@MainActor
+private final class CapturePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
 }

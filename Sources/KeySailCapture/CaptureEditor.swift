@@ -3,85 +3,84 @@ import SwiftUI
 import UniformTypeIdentifiers
 import Vision
 
+/// Compact overlay: the original capture remains the only large visual surface.
+/// Menus expose secondary tools without taking up permanent space.
 struct CaptureEditor: View {
     @ObservedObject var document: CaptureDocument
+    let backingScale: CGFloat
+    let close: () -> Void
     @State private var tool = CaptureTool.arrow
+    @State private var pen = CaptureTool.pencil
+    @State private var shape = CaptureTool.arrow
+    @State private var privacy = CaptureTool.blur
     @State private var ink = Ink.red
     @State private var thickness: CGFloat = 0.006
+    @State private var emoji = "👍"
     @State private var draft: CaptureMark?
+    @State private var selectedID: UUID?
+    @State private var moveOriginal: CaptureMark?
+    @State private var resizing = false
+    @State private var anchor: CGPoint?
+    @State private var editingID: UUID?
     @State private var label = ""
     @State private var status = ""
     @State private var recognizing = false
     @State private var showRecognition = false
     @State private var recognized = ""
+    @State private var showColors = false
+    @State private var showEmoji = false
+    @State private var showSize = false
     @FocusState private var labelFocused: Bool
 
+    private let emojis = ["👍", "✅", "🚀", "🔥", "❤️", "⚠️", "👎", "❌", "🎉", "💡", "😎", "🤔", "👀", "⭐", "🙏", "🔗", "🎯", "😂", "✨", "💬", "👏", "🧠", "📌", "🛠️"]
+    private var selected: CaptureMark? { document.marks.first { $0.id == selectedID } }
+    private var palette: Color { Color(red: 0.065, green: 0.08, blue: 0.105) }
+    private var previewMarks: [CaptureMark] {
+        let base = document.marks.filter { $0.id != moveOriginal?.id && $0.id != editingID }
+        var result = base
+        if let draft {
+            if let original = moveOriginal, let position = document.marks.firstIndex(where: { $0.id == original.id }) {
+                result.insert(draft, at: min(position, result.count))
+            } else { result.append(draft) }
+        }
+        if let anchor, tool == .comment || tool == .text {
+            let item = CaptureMark(tool: tool, ink: ink, thickness: thickness, points: [anchor], label: label.isEmpty ? "…" : label)
+            if let editingID, let position = document.marks.firstIndex(where: { $0.id == editingID }) {
+                result.insert(item, at: min(position, result.count))
+            } else { result.append(item) }
+        }
+        return result
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            Divider()
-            if tool == .text || tool == .comment {
-                HStack(spacing: 12) {
-                    Image(systemName: tool.symbol).foregroundStyle(.secondary)
-                    TextField(tool == .comment ? "Текст комментария" : "Текст или эмодзи", text: $label)
-                        .textFieldStyle(.roundedBorder)
-                        .focused($labelFocused)
-                    Text("Введи и нажми на изображение").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 16).padding(.vertical, 8)
-            }
-            HStack(spacing: 0) {
-                GeometryReader { geo in
-                    let size = document.pixelSize
-                    let factor = max(0.01, min((geo.size.width-24)/size.width, (geo.size.height-24)/size.height))
-                    let viewport = CGSize(width: size.width*factor, height: size.height*factor)
-                    CaptureCanvas(image: document.image, marks: document.marks + (draft.map { [$0] } ?? []))
-                        .frame(width: viewport.width, height: viewport.height)
-                        .background(.white)
-                        .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                            .onChanged { event in updateDrag(event, size: viewport) }
-                            .onEnded { event in finishDrag(event, size: viewport) })
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { geo in
+            let image = document.pixelSize
+            let preferred = max(1 / max(1, backingScale), min(2, 220 / image.width))
+            let factor = max(0.01, min(preferred, (geo.size.width-142)/image.width, (geo.size.height-165)/image.height))
+            let size = CGSize(width: image.width*factor, height: image.height*factor)
+            ZStack {
+                Color.black.opacity(0.73)
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(spacing: 8) {
+                        Text("\(document.image.width) × \(document.image.height)")
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.8))
+                        preview(size: size)
+                        actions
+                        if !status.isEmpty {
+                            Text(status).font(.caption).foregroundStyle(.white.opacity(0.92))
+                        }
+                    }
+                    tools.frame(maxHeight: min(geo.size.height - 105, 525))
                 }
-                .background(Color(nsColor: .underPageBackgroundColor))
-                if !document.comments.isEmpty {
-                    Divider()
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            Text("Комментарии").font(.headline)
-                            ForEach(Array(document.comments.enumerated()), id: \.element.id) { index, mark in
-                                HStack(alignment: .top, spacing: 8) {
-                                    Text("\(index+1)").font(.caption.bold()).foregroundStyle(mark.ink.color)
-                                    Text(mark.label).font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                                    Button { document.remove(mark.id) } label: {
-                                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-                                    }.buttonStyle(.plain).help("Удалить комментарий")
-                                }
-                            }
-                        }.padding(16)
-                    }.frame(width: 220)
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(12)
             }
-            Divider()
-            HStack(spacing: 10) {
-                Text("\(document.image.width) × \(document.image.height) px")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                if !status.isEmpty { Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
-                Spacer()
-                Button { recognize() } label: { Label(recognizing ? "Распознаём…" : "Текст", systemImage: "text.viewfinder") }
-                    .disabled(recognizing).help("Распознать текст локально")
-                Button { status = document.copy() ? "Скопировано" : "Не удалось скопировать" } label: {
-                    Label("Копировать", systemImage: "doc.on.doc")
-                }.keyboardShortcut("c", modifiers: [.command]).disabled(labelFocused)
-                Button { save() } label: { Label("Сохранить PNG", systemImage: "square.and.arrow.down") }
-                    .buttonStyle(.borderedProminent).keyboardShortcut("s", modifiers: [.command])
-            }.padding(12)
         }
-        .onChange(of: tool) { _, value in
-            draft = nil
-            if value == .text || value == .comment { labelFocused = true }
-        }
+        .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+        .onExitCommand { if anchor != nil { cancelText() } else { close() } }
+        .onDeleteCommand { deleteSelected() }
         .sheet(isPresented: $showRecognition) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Распознанный текст").font(.headline)
@@ -100,76 +99,289 @@ struct CaptureEditor: View {
         }
     }
 
-    private var toolbar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 5) {
-                ForEach(CaptureTool.allCases) { item in
-                    Button { tool = item } label: {
-                        Image(systemName: item.symbol).font(.system(size: 16, weight: .medium))
-                            .frame(width: 29, height: 29)
-                            .background(tool == item ? Color.accentColor.opacity(0.18) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 7))
-                    }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+    private func preview(size: CGSize) -> some View {
+        let marks = previewMarks
+        return ZStack(alignment: .topLeading) {
+            CaptureCanvas(image: document.image, marks: marks,
+                          blurred: marks.contains { $0.tool == .blur } ? document.blurredImage() : nil)
+                .frame(width: size.width, height: size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { updateDrag($0, size: size) }
+                    .onEnded { finishDrag($0, size: size) })
+            Rectangle().strokeBorder(.white.opacity(0.55), lineWidth: 1).allowsHitTesting(false)
+            if let mark = draft ?? selected, tool == .select {
+                let bounds = mark.displayBounds(in: size)
+                Path { p in p.addRect(bounds) }.stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .allowsHitTesting(false)
+                if let end = mark.points.last, [.arrow, .rectangle, .ellipse, .redact, .blur].contains(mark.tool) {
+                    Circle().fill(.white).overlay(Circle().strokeBorder(.black.opacity(0.55), lineWidth: 1))
+                        .frame(width: 8, height: 8).position(x: end.x*size.width, y: end.y*size.height)
+                        .allowsHitTesting(false)
                 }
-                Divider().frame(height: 22).padding(.horizontal, 4)
-                ForEach(Ink.allCases) { color in
-                    Button { ink = color } label: {
-                        Circle().fill(color.color).frame(width: 16, height: 16)
-                            .overlay { Circle().strokeBorder(.secondary.opacity(0.4), lineWidth: 1) }
-                            .padding(3)
-                            .overlay { Circle().strokeBorder(ink == color ? Color.accentColor : .clear, lineWidth: 2) }
-                    }.buttonStyle(.plain).help(color.title).accessibilityLabel(color.title)
-                }
-                Spacer(minLength: 4)
-                Button { document.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                    .disabled(document.undoStack.isEmpty || labelFocused)
-                    .keyboardShortcut("z", modifiers: [.command]).help("Отменить")
-                Button { document.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                    .disabled(document.redoStack.isEmpty || labelFocused)
-                    .keyboardShortcut("z", modifiers: [.command, .shift]).help("Повторить")
             }
-            HStack {
-                Text(tool.title).font(.caption.weight(.medium)).frame(minWidth: 100, alignment: .leading)
-                if tool == .redact {
-                    Text("Непрозрачное скрытие данных; исходные пиксели не экспортируются.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Толщина").font(.caption).foregroundStyle(.secondary)
-                    Slider(value: $thickness, in: 0.002...0.018).frame(width: 95)
-                }
-                Spacer()
-                Text("⌘Z — отмена · ⌘S — сохранить").font(.caption2).foregroundStyle(.secondary)
+            if let anchor {
+                textCard
+                    .position(x: min(max(anchor.x*size.width+90, 110), max(110, size.width-110)),
+                              y: min(max(anchor.y*size.height+42, 48), max(48, size.height-48)))
             }
-        }.padding(.horizontal, 12).padding(.vertical, 8)
+        }
+        .frame(width: size.width, height: size.height)
+        .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
+    }
+
+    private var textCard: some View {
+        VStack(spacing: 8) {
+            TextField(tool == .comment ? "Комментарий" : "Текст", text: $label, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...3)
+                .focused($labelFocused)
+                .font(.system(size: 13))
+                .accessibilityLabel("Текст аннотации")
+            HStack(spacing: 6) {
+                ForEach(Array(emojis.prefix(4)), id: \.self) { item in
+                    Button(item) { label += item }.buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+                Button { cancelText() } label: { Image(systemName: "xmark").font(.caption) }
+                    .buttonStyle(.plain).help("Отмена")
+                Button("Готово") { commitText() }.buttonStyle(.borderedProminent).controlSize(.small)
+                    .disabled(label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }.padding(10).frame(width: 230)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.12)))
+            .shadow(radius: 10)
+    }
+
+    private var tools: some View {
+        ViewThatFits(in: .vertical) {
+            toolContents
+            ScrollView(.vertical, showsIndicators: false) { toolContents }
+        }
+        .padding(5)
+        .background(palette, in: RoundedRectangle(cornerRadius: 23))
+        .overlay(RoundedRectangle(cornerRadius: 23).strokeBorder(.white.opacity(0.17)))
+        .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var toolContents: some View {
+        VStack(spacing: 3) {
+            toolButton(.select)
+            toolButton(.comment)
+            toolButton(.text)
+            groupButton(current: pen, choices: [.pencil, .marker]) { pen = $0; selectTool($0) }
+            groupButton(current: shape, choices: [.arrow, .rectangle, .ellipse]) { shape = $0; selectTool($0) }
+            groupButton(current: privacy, choices: [.blur, .redact]) { privacy = $0; selectTool($0) }
+            Divider().padding(.horizontal, 4)
+            VStack(spacing: 3) {
+                HStack(spacing: 2) { quickColor(.red); quickColor(.yellow) }
+                HStack(spacing: 2) { quickColor(.green); quickColor(.blue) }
+                Button { showColors.toggle() } label: { Image(systemName: "ellipsis").font(.caption).frame(width: 30, height: 13) }
+                    .buttonStyle(.plain).help("Другие цвета и толщина").accessibilityLabel("Цвет и толщина")
+            }.frame(width: 34)
+            .popover(isPresented: $showColors, arrowEdge: .trailing) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Цвет").font(.caption.weight(.medium))
+                    HStack(spacing: 6) {
+                        ForEach(Ink.allCases) { color in
+                            Button { setInk(color) } label: { swatch(color).frame(width: 22, height: 22) }.buttonStyle(.plain).help(color.title)
+                        }
+                    }
+                    Text("Толщина").font(.caption.weight(.medium))
+                    Slider(value: Binding(get: { thickness }, set: { thickness = $0 }), in: 0.002...0.018)
+                    if selected != nil { Button("Применить к объекту") { if var mark = selected { mark.thickness = thickness; document.replace(mark) } } }
+                }.padding(12).frame(width: 210)
+            }
+            VStack(spacing: 0) {
+                HStack(spacing: 0) { quickEmoji("👍"); quickEmoji("✅") }
+                HStack(spacing: 0) { quickEmoji("🚀"); quickEmoji("🔥") }
+                Button { showEmoji.toggle() } label: { Image(systemName: "ellipsis").font(.caption).frame(width: 30, height: 13) }
+                    .buttonStyle(.plain).help("Больше эмодзи").accessibilityLabel("Выбрать эмодзи")
+            }.frame(width: 34)
+            .popover(isPresented: $showEmoji, arrowEdge: .trailing) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(27)), count: 6), spacing: 4) {
+                    ForEach(emojis, id: \.self) { item in
+                        Button { emoji = item; selectTool(.emoji); showEmoji = false } label: {
+                            Text(item).font(.system(size: 21)).frame(width: 27, height: 27)
+                        }.buttonStyle(.plain)
+                    }
+                }.padding(9)
+            }
+            Divider().padding(.horizontal, 4)
+            icon("arrow.uturn.backward", title: "Отменить") { document.undo(); clearSelection() }
+                .disabled(document.undoStack.isEmpty || labelFocused)
+                .keyboardShortcut("z", modifiers: [.command])
+            icon("arrow.uturn.forward", title: "Повторить") { document.redo(); clearSelection() }
+                .disabled(document.redoStack.isEmpty || labelFocused)
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+        }
+    }
+
+    private func quickColor(_ color: Ink) -> some View {
+        Button { setInk(color) } label: { swatch(color).frame(width: 16, height: 16) }
+            .buttonStyle(.plain).help(color.title).accessibilityLabel(color.title)
+    }
+    private func quickEmoji(_ value: String) -> some View {
+        Button { emoji = value; selectTool(.emoji) } label: {
+            Text(value).font(.system(size: 12)).frame(width: 17, height: 17)
+                .background(tool == .emoji && emoji == value ? .white.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 4))
+        }.buttonStyle(.plain).help(value).accessibilityLabel("Эмодзи " + value)
+    }
+    private func swatch(_ color: Ink) -> some View {
+        Circle().fill(color.color).frame(width: 14, height: 14)
+            .overlay { Circle().strokeBorder(ink == color ? .white : .black.opacity(0.2), lineWidth: ink == color ? 2 : 1) }
+    }
+    private func toolButton(_ item: CaptureTool) -> some View {
+        Button { selectTool(item) } label: {
+            Image(systemName: item.symbol).font(.system(size: 17, weight: .medium))
+                .frame(width: 34, height: 34)
+                .background(tool == item ? .white.opacity(0.17) : .clear, in: Circle())
+        }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+    }
+    private func groupButton(current: CaptureTool, choices: [CaptureTool], choose: @escaping (CaptureTool) -> Void) -> some View {
+        Menu {
+            ForEach(choices) { item in Button(item.title, systemImage: item.symbol) { choose(item) } }
+        } label: {
+            Image(systemName: current.symbol).font(.system(size: 17, weight: .medium))
+                .frame(width: 34, height: 34)
+                .background(choices.contains(tool) ? .white.opacity(0.17) : .clear, in: Circle())
+        }
+        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .help(choices.map(\.title).joined(separator: " / "))
+    }
+    private func icon(_ symbol: String, title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 30, height: 30)
+        }.buttonStyle(.plain).help(title).accessibilityLabel(title)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 7) {
+            icon("xmark.circle", title: "Закрыть") { close() }
+                .background(.white.opacity(0.07), in: Circle())
+            if let selected {
+                icon("doc.on.doc", title: "Дублировать объект") { selectedID = document.duplicate(selected.id) }
+                    .keyboardShortcut("d", modifiers: [.command])
+                icon("square.2.layers.3d.top.filled", title: "На слой выше") { document.moveLayer(selected.id, forward: true) }
+                icon("square.2.layers.3d.bottom.filled", title: "На слой ниже") { document.moveLayer(selected.id, forward: false) }
+                if selected.tool == .text || selected.tool == .comment {
+                    icon("pencil", title: "Редактировать текст") { editText(selected) }
+                }
+                icon("trash", title: "Удалить объект") { deleteSelected() }
+                Divider().frame(height: 20)
+            }
+            icon("text.viewfinder", title: "Распознать текст") { recognize() }.disabled(recognizing || anchor != nil)
+            if recognizing { ProgressView().controlSize(.small) }
+            Button("Сохранить") { save() }.buttonStyle(.plain)
+                .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 6)
+                .keyboardShortcut("s", modifiers: [.command]).disabled(anchor != nil)
+            Button {
+                if document.copy() { close() } else { status = "Не удалось скопировать" }
+            } label: {
+                Text("Скопировать").font(.system(size: 13, weight: .semibold))
+                    .padding(.horizontal, 15).padding(.vertical, 9)
+                    .foregroundStyle(.white).background(Color(red: 0.02, green: 0.48, blue: 0.98), in: Capsule())
+            }.buttonStyle(.plain).keyboardShortcut("c", modifiers: [.command]).disabled(anchor != nil)
+        }.padding(5).background(palette, in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.17)))
+            .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
     }
 
     private func normalized(_ point: CGPoint, in size: CGSize) -> CGPoint {
         CGPoint(x: min(1, max(0, point.x/size.width)), y: min(1, max(0, point.y/size.height)))
     }
+    private func clearSelection() {
+        selectedID = nil; moveOriginal = nil; draft = nil; resizing = false
+    }
+    private func selectTool(_ item: CaptureTool) {
+        cancelText(); clearSelection(); tool = item
+    }
+    private func setInk(_ color: Ink) {
+        ink = color
+        if var mark = selected { mark.ink = color; document.replace(mark) }
+    }
+    private func deleteSelected() {
+        guard !labelFocused, let selectedID else { return }
+        document.remove(selectedID); clearSelection()
+    }
+    private func editText(_ mark: CaptureMark) {
+        clearSelection()
+        tool = mark.tool; ink = mark.ink; thickness = mark.thickness
+        editingID = mark.id; anchor = mark.points.first; label = mark.label
+        labelFocused = true
+    }
+    private func cancelText() {
+        anchor = nil; editingID = nil; label = ""; labelFocused = false
+    }
+    private func commitText() {
+        guard let anchor else { return }
+        let value = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        if let editingID, var original = document.marks.first(where: { $0.id == editingID }) {
+            original.label = value; original.ink = ink; document.replace(original)
+        } else {
+            document.add(CaptureMark(tool: tool, ink: ink, thickness: thickness, points: [anchor], label: value))
+        }
+        cancelText()
+    }
 
     private func updateDrag(_ event: DragGesture.Value, size: CGSize) {
-        guard tool != .text, tool != .comment else { return }
+        guard anchor == nil, ![.text, .comment, .emoji].contains(tool) else { return }
         let start = normalized(event.startLocation, in: size)
-        let next = normalized(event.location, in: size)
+        var next = normalized(event.location, in: size)
+        let shift = NSEvent.modifierFlags.contains(.shift)
+        if tool == .select {
+            if moveOriginal == nil {
+                if let mark = selected, let endpoint = mark.points.last,
+                   [.arrow, .rectangle, .ellipse, .blur, .redact].contains(mark.tool),
+                   hypot(endpoint.x*size.width-event.startLocation.x, endpoint.y*size.height-event.startLocation.y) <= 12 {
+                    moveOriginal = mark; resizing = true
+                } else {
+                    moveOriginal = document.marks.reversed().first { $0.hit(event.startLocation, in: size) }
+                    selectedID = moveOriginal?.id
+                }
+            }
+            if let original = moveOriginal {
+                draft = resizing ? original.resized(to: next, keepingProportions: shift, imageSize: size)
+                    : original.translated(dx: next.x-start.x, dy: next.y-start.y)
+            }
+            return
+        }
+        if shift && tool == .arrow {
+            let dx = (next.x-start.x)*size.width, dy = (next.y-start.y)*size.height
+            let angle = (atan2(dy, dx) / (.pi/4)).rounded() * (.pi/4)
+            let length = hypot(dx, dy)
+            next = normalized(CGPoint(x: start.x*size.width + cos(angle)*length,
+                                      y: start.y*size.height + sin(angle)*length), in: size)
+        }
+        if shift && [.rectangle, .ellipse, .blur, .redact].contains(tool) {
+            let dx = (next.x-start.x)*size.width, dy = (next.y-start.y)*size.height
+            let side = min(abs(dx), abs(dy))
+            next = CGPoint(x: start.x + (dx < 0 ? -1 : 1)*side/size.width,
+                           y: start.y + (dy < 0 ? -1 : 1)*side/size.height)
+        }
         if draft == nil { draft = CaptureMark(tool: tool, ink: ink, thickness: thickness, points: [start]) }
         if tool == .pencil || tool == .marker { draft?.points.append(next) }
         else { draft?.points = [start, next] }
     }
 
     private func finishDrag(_ event: DragGesture.Value, size: CGSize) {
+        guard anchor == nil else { return }
         if tool == .text || tool == .comment {
-            let value = label.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { labelFocused = true; return }
-            document.add(CaptureMark(tool: tool, ink: ink, thickness: thickness,
-                                     points: [normalized(event.location, in: size)], label: value))
-            label = ""
-            labelFocused = true
+            anchor = normalized(event.location, in: size); label = ""; labelFocused = true
+        } else if tool == .emoji {
+            document.add(CaptureMark(tool: .emoji, ink: ink, thickness: thickness, points: [normalized(event.location, in: size)], label: emoji))
         } else {
             updateDrag(event, size: size)
-            if let draft { document.add(draft) }
+            if let draft {
+                if tool == .select { document.replace(draft) }
+                else { document.add(draft) }
+            }
         }
-        draft = nil
-        status = ""
+        draft = nil; moveOriginal = nil; resizing = false; status = ""
     }
 
     private func save() {
@@ -179,12 +391,15 @@ struct CaptureEditor: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
         panel.nameFieldStringValue = "KeySail \(formatter.string(from: Date())).png"
-        if panel.runModal() == .OK, let url = panel.url {
-            do { try document.save(to: url); status = "Сохранено" }
+        func finish(_ response: NSApplication.ModalResponse) {
+            guard response == .OK, let url = panel.url else { return }
+            do { try document.save(to: url); close() }
             catch { status = "Не удалось сохранить файл" }
         }
+        if let window = NSApp.keyWindow {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else { finish(panel.runModal()) }
     }
-
     private func recognize() {
         guard !recognizing, let image = document.renderedImage(includeComments: false) else { return }
         recognizing = true

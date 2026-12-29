@@ -3,14 +3,18 @@ import SwiftUI
 struct CaptureCanvas: View {
     let image: CGImage
     let marks: [CaptureMark]
+    var blurred: CGImage? = nil
     var body: some View {
         Canvas { context, size in
             context.draw(Image(decorative: image, scale: 1), in: CGRect(origin: .zero, size: size))
             var comment = 0
             // Redactions are burned in at export and always cover earlier and later ink.
-            for mark in marks where mark.tool != .redact {
+            for mark in marks where mark.tool != .redact && mark.tool != .blur {
                 if mark.tool == .comment { comment += 1 }
                 draw(mark, comment: comment, in: context, size: size)
+            }
+            for mark in marks where mark.tool == .blur {
+                draw(mark, comment: 0, in: context, size: size)
             }
             for mark in marks where mark.tool == .redact {
                 draw(mark, comment: 0, in: context, size: size)
@@ -30,6 +34,19 @@ struct CaptureCanvas: View {
         let rect = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
                           width: abs(end.x-start.x), height: abs(end.y-start.y))
         switch mark.tool {
+        case .select: return
+        case .emoji:
+            context.draw(Text(mark.label).font(.system(size: max(10, unit * (0.075 + mark.thickness * 3)))), at: start)
+            return
+        case .blur:
+            if let blurred {
+                var clip = context
+                clip.clip(to: Path(rect.integral))
+                clip.draw(Image(decorative: blurred, scale: 1), in: CGRect(origin: .zero, size: size))
+            } else {
+                context.fill(Path(rect.integral), with: .color(.black))
+            }
+            return
         case .pencil, .marker:
             if points.count == 1 {
                 let w = mark.tool == .marker ? line * 5 : line

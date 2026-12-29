@@ -58,4 +58,43 @@ struct CaptureDocumentTests {
         #expect(exported.width > doc.image.width)
         #expect(doc.renderedImage(includeComments: false)?.width == doc.image.width)
     }
+
+    @Test func movingResizingDuplicatingAndLayers() throws {
+        let doc = CaptureDocument(image: try fixture())
+        let shape = CaptureMark(tool: .rectangle, points: [CGPoint(x: 0.1, y: 0.1), CGPoint(x: 0.4, y: 0.4)])
+        doc.add(shape)
+        #expect(shape.hit(CGPoint(x: 12, y: 10), in: doc.pixelSize))
+        #expect(!shape.hit(CGPoint(x: 29, y: 24), in: CGSize(width: 120, height: 100)))
+        let moved = shape.translated(dx: 2, dy: -2)
+        #expect(abs(moved.bounds.maxX-1) < 0.0001)
+        #expect(abs(moved.bounds.minY) < 0.0001)
+        doc.replace(moved)
+        #expect(doc.marks.first?.id == shape.id)
+        let resized = moved.resized(to: CGPoint(x: 0.93, y: 0.3), keepingProportions: false, imageSize: doc.pixelSize)
+        doc.replace(resized)
+        #expect(doc.marks.first?.points.last == CGPoint(x: 0.93, y: 0.3))
+        let duplicate = try #require(doc.duplicate(shape.id))
+        #expect(duplicate != shape.id)
+        doc.moveLayer(duplicate, forward: false)
+        #expect(doc.marks.first?.id == duplicate)
+        doc.undo()
+        #expect(doc.marks.last?.id == duplicate)
+    }
+
+    @Test func blurAndRedactionAreFlattenedAndRedactionWins() throws {
+        let doc = CaptureDocument(image: try fixture())
+        let first = CGPoint(x: 0.1, y: 0.1), last = CGPoint(x: 0.9, y: 0.9)
+        doc.add(CaptureMark(tool: .redact, points: [first, last]))
+        doc.add(CaptureMark(tool: .blur, points: [first, last]))
+        #expect(doc.blurredImage() != nil)
+        let flattened = try #require(doc.renderedImage(includeComments: false))
+        let c = try #require(CGContext(data: nil, width: 120, height: 100, bitsPerComponent: 8,
+                           bytesPerRow: 480, space: CGColorSpaceCreateDeviceRGB(),
+                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.draw(flattened, in: CGRect(x: 0, y: 0, width: 120, height: 100))
+        let pixels = try #require(c.data).assumingMemoryBound(to: UInt8.self)
+        let offset = 50*480 + 60*4
+        #expect(pixels[offset] == 0 && pixels[offset+1] == 0 && pixels[offset+2] == 0 && pixels[offset+3] == 255)
+        #expect(flattened.width == 120)
+    }
 }
