@@ -4,11 +4,11 @@
 
 **Type naturally. Let your keyboard follow.**
 
-KeySail is a native macOS menu bar utility that detects text typed in the wrong keyboard layout and corrects it for you. It is built for people who switch between Russian and English throughout the day, without sending their typing to a cloud service.
+KeySail is a native macOS menu bar utility that detects text typed in the wrong keyboard layout and corrects it for you. It is built for people who switch between Russian and English throughout the day, without sending their typing to a cloud service. It also includes a screenshot editor and on-device text recognition.
 
-[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.9.1-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
+[![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org/) [![Platform](https://img.shields.io/badge/macOS-Apple%20Silicon-222222?logo=apple&logoColor=white)](https://www.apple.com/macos/) [![License](https://img.shields.io/badge/code%20license-MIT-green)](LICENSE) [![Release](https://img.shields.io/badge/release-0.9.6-0F766E)](https://github.com/Serzh-Shpalyutin/KeySail/releases/latest)
 
-[Installation](#installation) · [Features](#features) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
+[Installation](#installation) · [Features](#features) · [Screenshots](#screenshots) · [Getting started](#getting-started) · [Build from source](#build-from-source) · [Privacy](#privacy) · [Contributing](#contributing)
 
 [Русский язык](README.md)
 
@@ -51,6 +51,22 @@ macOS remembers the exception for that build. Do not disable Gatekeeper, SIP or 
 | Translation and case conversion | Translates selected RU/EN text with Apple's on-device translation framework and changes selected text case. |
 | App exclusions and customizable shortcuts | Adjust behavior per app, record your own keyboard shortcuts, or temporarily pause all features. |
 | Subtle feedback | An optional soft keyboard sound confirms a successful correction. |
+| Screenshot editor and OCR | Capture a region or window, annotate it, extract text, save or copy the final image. |
+
+## Screenshots
+
+**Control + Option + S (⌃⌥S)** or use the capture command in the KeySail menu. The shortcut is customizable.
+
+- Select a region with the mouse, press Space to select a window, or Escape to cancel.
+- Draw with a pencil or highlighter; add arrows, rectangles, ellipses, text, emoji and numbered comments. Set colors and line thickness.
+- Move and resize annotations, duplicate or reorder layers, and undo or redo edits.
+- Blur areas or cover sensitive pixels with an opaque redaction.
+- Choose OCR and drag a dashed selection around the desired text; whole-image OCR is also available. Apple Vision recognizes text on-device; edit or copy the result.
+- Save the flattened PNG (⌘S) or copy it (⌘C). Numbered comments are exported in a separate column.
+
+On first capture, grant Screen & System Audio Recording permission in macOS System Settings. KeySail does not record audio, capture the screen in the background, or upload screenshots or OCR results. Use **opaque redaction**, not blur, for secrets and inspect the output before sharing.
+
+[Detailed screenshot guide (Russian)](docs/SCREENSHOTS.md).
 
 ## Getting started
 
@@ -69,12 +85,13 @@ KeySail lives in the macOS menu bar. Click its icon to access quick settings, pa
 | `Control + Option + Z` | Undo the last verified correction (within 10 seconds) |
 | `Control + Option + T` | Translate selected text (when enabled) |
 | `Control + Option + C` | Change the case of selected text (when enabled) |
+| `Control + Option + S` | Take a screenshot |
 
 Try a simple example in an empty TextEdit document: with the English keyboard selected, type `ghbdtn` and press Space with automatic correction enabled. KeySail should produce `привет` when the context is supported. Never test using real passwords or sensitive information.
 
 ## Project status
 
-The current release is **0.9.1**, improving recovery of active editor focus in Yandex Browser, including Twitch chat. The maintainer verified layout correction in Twitch after launching the new build. In-app updates are available from 0.9.0 onward. It preserves the TextEdit and Codex fixes from 0.8.60, including words typed with physical punctuation keys (for example, `[jnz` → `хотя`). Verified focus, selection, text updates, caret preservation and protected-field safeguards remain in place. The diagnostics page is available only in developer builds. The full local Swift unit and regression suite and 2 appcast formatting tests passed; the 0.9.0 update mechanism was tested by replacing an isolated signed test bundle; see [GitHub Actions](https://github.com/Serzh-Shpalyutin/KeySail/actions) for CI status. Development and manual compatibility work have been performed on Apple Silicon with macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
+The current release is **0.9.6**, adding an integrated screenshot capture and annotation editor, selected-region on-device OCR and PNG export. It retains the input features of 0.9.1, including Yandex Browser focus recovery and TextEdit/Codex fixes, and improves spelling resilience to system dictionary differences. In-app updates are available from 0.9.0 onward. Diagnostics remain developer-build-only. See [GitHub Actions](https://github.com/Serzh-Shpalyutin/KeySail/actions) for CI status. Development and manual compatibility work have been performed on Apple Silicon with macOS 27. The deployment target is macOS 15, but older versions have not been comprehensively tested. Local translation requires macOS 26+ and downloaded language assets.
 
 Text replacement depends on the capabilities exposed by each application. Browser search fields, web editors, Telegram, Spotlight and Finder are supported through guarded editor-specific paths; compatibility may vary. Automated tests are not a substitute for real keyboard input testing.
 
@@ -103,12 +120,13 @@ Build outputs remain local in `.artifacts/`. Do not distribute local development
 
 ## Architecture
 
-KeySail is written in Swift 6 with SwiftUI and AppKit. The Swift Package Manager workspace contains three components:
+KeySail is written in Swift 6 with SwiftUI and AppKit. The Swift Package Manager workspace contains four components:
 
 | Module | Responsibility |
 | --- | --- |
 | `KeySailCore` | Independent layout conversion, language scoring, spelling and edit planning. |
 | `KeySailMac` | macOS Accessibility and input integration, safe editor transactions, permissions, shortcuts, feedback and translation. |
+| `KeySailCapture` | On-demand capture, independent annotation editor, local OCR and PNG export. |
 | `KeySailApp` | Native menu bar experience, settings, onboarding and diagnostics. |
 
 The language engine uses local word-frequency, character-pattern and context evidence, together with macOS language tools. The application does not depend on a remote AI model. For more information, see the [architecture](docs/ARCHITECTURE.md) and [editor compatibility notes](docs/EDITOR_COMPATIBILITY.md).
@@ -116,6 +134,8 @@ The language engine uses local word-frequency, character-pattern and context evi
 ## Privacy
 
 KeySail is designed to work locally. It does not send typed text to a server, maintain a keystroke history, or use the clipboard for automatic correction. Accessibility reads are restricted to relevant editor context, and protected or unsupported fields are skipped when the available system indicators identify them. User dictionaries, shortcuts, exclusions and feature preferences are stored locally.
+
+Screen capture is explicitly initiated by the user. Screenshots and OCR remain on-device; the clipboard is used by the screenshot editor only for explicit copy actions. Temporary capture files are removed after processing or cancellation, and there is no built-in screenshot history.
 
 On-device translation uses Apple's system language assets. Starting with 0.9.0 the app can check for and download signed updates from GitHub Pages/Releases (checks can be disabled); no typed text or dictionary contents are included. Diagnostic reports are opt-in, editable and not sent automatically. See [SECURITY.md](SECURITY.md) for responsible reporting and safe testing guidance.
 
