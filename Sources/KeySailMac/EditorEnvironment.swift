@@ -41,6 +41,8 @@ struct MacEditorEnvironment: EditorEnvironment {
     var language: InputLanguage? { InputSourceController.selectedLanguage() }
     private static var codexActivation = CodexFocusRecovery.ActivationGate()
     private static var codexActivationStatus = "не запрашивалась"
+    private static var yandexActivation = CodexFocusRecovery.ActivationGate()
+    private static var yandexActivationStatus = "не запрашивалась"
     var front: (pid: pid_t, bundle: String)? {
         // Spotlight is an overlay: NSWorkspace can still report the app
         // underneath it. Prefer the actual system AX focus only for this
@@ -140,15 +142,19 @@ struct MacEditorEnvironment: EditorEnvironment {
             return "\(id): " + probe(app, kAXFocusedUIElementAttribute)
         }
         var report = ["Workspace: " + workspace, "AX app: " + active, "AX field: " + focused] + details
-        if workspace.lowercased() == "com.openai.codex", let app = NSWorkspace.shared.frontmostApplication {
+        let recoverable = CodexFocusRecovery.supportsExplicitFallback(workspace)
+        if recoverable, let app = NSWorkspace.shared.frontmostApplication {
             let target = AXUIElementCreateApplication(app.processIdentifier)
             AXUIElementSetMessagingTimeout(target, 0.1)
-            report.append("Codex app field: " + probe(target, kAXFocusedUIElementAttribute))
-            report.append("Codex AX window: " + probe(target, kAXFocusedWindowAttribute))
+            let codex = workspace.lowercased() == "com.openai.codex"
+            let name = codex ? "Codex" : "Yandex"
+            report.append("\(name) app field: " + probe(target, kAXFocusedUIElementAttribute))
+            report.append("\(name) AX window: " + probe(target, kAXFocusedWindowAttribute))
             if let field = elementAttribute(kAXFocusedUIElementAttribute, on: target) {
-                report.append("Codex field owner verified: " + String(ownsCodexField(field, host: app.processIdentifier)))
+                let owns = codex ? ownsCodexField(field, host: app.processIdentifier) : rawOwner(of: field) == app.processIdentifier
+                report.append("\(name) field owner verified: " + String(owns))
             }
-            report.append("Codex AX activation: " + Self.codexActivationStatus)
+            report.append("\(name) AX activation: " + (codex ? Self.codexActivationStatus : Self.yandexActivationStatus))
         }
         return report.joined(separator: "\n")
     }
@@ -167,9 +173,16 @@ struct MacEditorEnvironment: EditorEnvironment {
         }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, timeout)
-        let codex = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() == "com.openai.codex"
+        let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier?.lowercased() ?? ""
+        let codex = bundle == "com.openai.codex"
+        let yandex = bundle == "ru.yandex.desktop.yandex-browser"
+        func owns(_ field: AXUIElement) -> Bool {
+            if codex { return ownsCodexField(field, host: pid) }
+            if yandex { return rawOwner(of: field) == pid }
+            return owner(of: field)?.pid == pid
+        }
         if let field = elementAttribute(kAXFocusedUIElementAttribute, on: app) {
-            let sameOwner = codex ? ownsCodexField(field, host: pid) : owner(of: field)?.pid == pid
+            let sameOwner = owns(field)
             // A helper field must also affirm focus; ordinary host fields
             // retain the established route and later admission checks.
             if sameOwner, !codex || rawOwner(of: field) == pid || attribute(kAXFocusedAttribute, on: field) as? Bool == true {
@@ -177,10 +190,11 @@ struct MacEditorEnvironment: EditorEnvironment {
                 return field
             }
         }
-        // Codex may transiently omit its application-level focused element.
-        // An explicitly reported field in its active window is safe to try;
-        // the standard field admission / protected-input checks still apply.
-        guard codex, timeout >= 0.04 else { return nil }
+        // Chromium-backed editors may temporarily omit the application-level
+        // focused element. Recover only explicitly reported focus in a known
+        // host, with the original field admission and protected-input checks.
+        // Do not run these slower probes inside the first-letter or early tap.
+        guard CodexFocusRecovery.supportsExplicitFallback(bundle), timeout >= 0.04 else { return nil }
         func active() -> Bool {
             trusted && !secure && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
         }
@@ -190,7 +204,7 @@ struct MacEditorEnvironment: EditorEnvironment {
                 AXUIElementSetMessagingTimeout(window, timeout)
                 guard attribute(kAXRoleAttribute, on: window) as? String == kAXWindowRole else { return nil }
                 return elementAttribute(kAXFocusedUIElementAttribute, on: window)
-            }, owns: { ownsCodexField($0, host: pid) }, isFocused: { field in
+            }, owns: owns, isFocused: { field in
                 AXUIElementSetMessagingTimeout(field, timeout)
                 return attribute(kAXFocusedAttribute, on: field) as? Bool == true
             })
@@ -203,13 +217,15 @@ struct MacEditorEnvironment: EditorEnvironment {
         // app's settings, or do this from the latency-sensitive first-key tap.
         // A missing field is still a rejected edit; a later physical key may
         // use the ordinary verified route once the renderer exposes focus.
-        if timeout >= 0.04, active(), Self.codexActivation.take(pid) {
-            Self.codexActivationStatus = CodexFocusRecovery.requestAccessibility(active: active, canSet: { name in
+        if active(), (codex ? Self.codexActivation.take(pid) : Self.yandexActivation.take(pid)) {
+            let status = CodexFocusRecovery.requestAccessibility(active: active, canSet: { name in
                 var settable = DarwinBoolean(false)
                 return AXUIElementIsAttributeSettable(app, name as CFString, &settable) == .success && settable.boolValue
             }, enabled: { name in attribute(name, on: app) as? Bool == true }, enable: { name in
                 AXUIElementSetAttributeValue(app, name as CFString, kCFBooleanTrue) == .success
             })
+            if codex { Self.codexActivationStatus = status }
+            else { Self.yandexActivationStatus = status }
         }
         return nil
     }

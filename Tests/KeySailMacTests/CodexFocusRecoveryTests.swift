@@ -4,6 +4,14 @@ import Testing
 
 @MainActor
 struct CodexFocusRecoveryTests {
+    @Test func explicitFallbackIsRestrictedToConfirmedHosts() {
+        #expect(CodexFocusRecovery.supportsExplicitFallback("com.openai.codex"))
+        #expect(CodexFocusRecovery.supportsExplicitFallback("ru.yandex.desktop.yandex-browser"))
+        #expect(!CodexFocusRecovery.supportsExplicitFallback("com.apple.Safari"))
+        #expect(!CodexFocusRecovery.supportsExplicitFallback("ru.yandex.desktop.yandex-browser.helper"))
+        #expect(!CodexFocusRecovery.supportsExplicitFallback("com.apple.Terminal"))
+    }
+
     @Test func onlyExplicitFocusInTheActiveProcessIsAccepted() {
         struct Node { let pid: Int; let focused: Bool }
         let correct = Node(pid: 42, focused: true)

@@ -5,6 +5,11 @@ import Foundation
 /// active window can be used. No search of children, text, or cached fields.
 @MainActor
 enum CodexFocusRecovery {
+    // Exact hosts only. Other browsers keep their established focus behavior.
+    static func supportsExplicitFallback(_ bundle: String) -> Bool {
+        ["com.openai.codex", "ru.yandex.desktop.yandex-browser"].contains(bundle.lowercased())
+    }
+
     static func choose<Element>(active: () -> Bool, system: () -> Element?,
                                 focusedWindow: () -> Element?, focusedIn: (Element) -> Element?,
                                 owns: (Element) -> Bool, isFocused: (Element) -> Bool) -> Element? {

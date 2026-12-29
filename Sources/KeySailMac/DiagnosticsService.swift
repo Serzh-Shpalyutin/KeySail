@@ -87,7 +87,7 @@ final class DiagnosticsService {
             editor.access(field, bundleID: bundle, automatic: true, compatibility: mode) != nil
         else {
             return browserIsFront
-                ? "Тест: " + capabilities
+                ? "Тест: " + capabilities + "\n" + systemReport
                 : "Тест (только возможности): " + capabilities + "\n" + systemReport
         }
         let position = session.range(on: field)
@@ -99,7 +99,7 @@ final class DiagnosticsService {
         guard browserIsFront else { return "Тест (только возможности): " + report + "\n" + systemReport }
         guard let context = session.focusedContext(automatic: true), CFEqual(context.field, field),
             context.access.browserSearch
-        else { return "Тест: " + report }
+        else { return "Тест: " + report + "\n" + systemReport }
         guard context.selection.length == 0, context.selection.location == 5,
             session.characterCount(on: field) == 5,
             let query = session.string(in: field, span: .init(location: 0, length: 5)),
