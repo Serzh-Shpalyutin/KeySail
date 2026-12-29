@@ -73,7 +73,7 @@ export KEYSAIL_NOTARY_PROFILE='KeySail-notary'
 5. Only after the asset is downloadable, copy the signed XML **without modifying it** to `appcast.xml` in the `key-sail` Pages repository; commit, push that site, and verify the live bytes match the locally signed feed. Never announce a release that cannot be downloaded. Never rewrite a published tag or a signed asset.
 6. Use an isolated local test app with a disposable bundle ID and test signing key, not the live installation, for a full update smoke test. Never sign fixture binaries with the production update key. Real downloaded-app first-launch permissions and automatic relaunch need manual verification.
 
-Users upgrading from 0.8.60 or earlier have to install 0.9.0 manually once, as those versions contain no updater.
+Users upgrading from 0.8.60 or earlier have to install a current community DMG manually once, as those versions contain no updater.
 
 ### Local verification of 0.9.0 (macOS 27, Apple Silicon)
 
