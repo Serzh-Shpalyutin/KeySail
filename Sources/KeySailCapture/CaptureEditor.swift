@@ -29,12 +29,15 @@ struct CaptureEditor: View {
     @State private var recognized = ""
     @State private var showColors = false
     @State private var showEmoji = false
-    @State private var showSize = false
+    @State private var expandedGroup: CaptureTool?
     @FocusState private var labelFocused: Bool
 
     private let emojis = ["👍", "✅", "🚀", "🔥", "❤️", "⚠️", "👎", "❌", "🎉", "💡", "😎", "🤔", "👀", "⭐", "🙏", "🔗", "🎯", "😂", "✨", "💬", "👏", "🧠", "📌", "🛠️"]
     private var selected: CaptureMark? { document.marks.first { $0.id == selectedID } }
     private var palette: Color { Color(red: 0.065, green: 0.08, blue: 0.105) }
+    private let toolSize: CGFloat = 50
+    private let trayWidth: CGFloat = 56
+    private let smallTarget: CGFloat = 26
     private var previewMarks: [CaptureMark] {
         let base = document.marks.filter { $0.id != moveOriginal?.id && $0.id != editingID }
         var result = base
@@ -56,11 +59,11 @@ struct CaptureEditor: View {
         GeometryReader { geo in
             let image = document.pixelSize
             let preferred = max(1 / max(1, backingScale), min(2, 220 / image.width))
-            let factor = max(0.01, min(preferred, (geo.size.width-142)/image.width, (geo.size.height-165)/image.height))
+            let factor = max(0.01, min(preferred, (geo.size.width-170)/image.width, (geo.size.height-165)/image.height))
             let size = CGSize(width: image.width*factor, height: image.height*factor)
             ZStack {
                 Color.black.opacity(0.73)
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 13) {
                     VStack(spacing: 8) {
                         Text("\(document.image.width) × \(document.image.height)")
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
@@ -71,7 +74,7 @@ struct CaptureEditor: View {
                             Text(status).font(.caption).foregroundStyle(.white.opacity(0.92))
                         }
                     }
-                    tools.frame(maxHeight: min(geo.size.height - 105, 525))
+                    tools.frame(maxHeight: min(geo.size.height - 76, 690))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(12)
@@ -160,15 +163,15 @@ struct CaptureEditor: View {
             toolContents
             ScrollView(.vertical, showsIndicators: false) { toolContents }
         }
-        .padding(5)
-        .background(palette, in: RoundedRectangle(cornerRadius: 23))
-        .overlay(RoundedRectangle(cornerRadius: 23).strokeBorder(.white.opacity(0.17)))
+        .padding(7)
+        .background(palette, in: RoundedRectangle(cornerRadius: 31))
+        .overlay(RoundedRectangle(cornerRadius: 31).strokeBorder(.white.opacity(0.17)))
         .shadow(color: .black.opacity(0.35), radius: 10, y: 3)
         .fixedSize(horizontal: true, vertical: false)
     }
 
     private var toolContents: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 4) {
             toolButton(.select)
             toolButton(.comment)
             toolButton(.text)
@@ -179,82 +182,113 @@ struct CaptureEditor: View {
             VStack(spacing: 3) {
                 HStack(spacing: 2) { quickColor(.red); quickColor(.yellow) }
                 HStack(spacing: 2) { quickColor(.green); quickColor(.blue) }
-                Button { showColors.toggle() } label: { Image(systemName: "ellipsis").font(.caption).frame(width: 30, height: 13) }
+                Button { showColors.toggle() } label: { Image(systemName: "ellipsis").font(.system(size: 17, weight: .medium)).frame(width: trayWidth, height: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Другие цвета и толщина").accessibilityLabel("Цвет и толщина")
-            }.frame(width: 34)
+            }.frame(width: trayWidth)
             .popover(isPresented: $showColors, arrowEdge: .trailing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Цвет").font(.caption.weight(.medium))
                     HStack(spacing: 6) {
                         ForEach(Ink.allCases) { color in
-                            Button { setInk(color) } label: { swatch(color).frame(width: 22, height: 22) }.buttonStyle(.plain).help(color.title)
+                            Button { setInk(color) } label: { swatch(color).frame(width: 30, height: 30).contentShape(Rectangle()) }.buttonStyle(.plain).help(color.title)
                         }
                     }
                     Text("Толщина").font(.caption.weight(.medium))
                     Slider(value: Binding(get: { thickness }, set: { thickness = $0 }), in: 0.002...0.018)
                     if selected != nil { Button("Применить к объекту") { if var mark = selected { mark.thickness = thickness; document.replace(mark) } } }
-                }.padding(12).frame(width: 210)
+                }.padding(14).frame(width: 276)
             }
-            VStack(spacing: 0) {
-                HStack(spacing: 0) { quickEmoji("👍"); quickEmoji("✅") }
-                HStack(spacing: 0) { quickEmoji("🚀"); quickEmoji("🔥") }
-                Button { showEmoji.toggle() } label: { Image(systemName: "ellipsis").font(.caption).frame(width: 30, height: 13) }
+            VStack(spacing: 2) {
+                HStack(spacing: 2) { quickEmoji("👍"); quickEmoji("✅") }
+                HStack(spacing: 2) { quickEmoji("🚀"); quickEmoji("🔥") }
+                Button { showEmoji.toggle() } label: { Image(systemName: "ellipsis").font(.system(size: 17, weight: .medium)).frame(width: trayWidth, height: 24).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Больше эмодзи").accessibilityLabel("Выбрать эмодзи")
-            }.frame(width: 34)
+            }.frame(width: trayWidth)
             .popover(isPresented: $showEmoji, arrowEdge: .trailing) {
-                LazyVGrid(columns: Array(repeating: GridItem(.fixed(27)), count: 6), spacing: 4) {
+                LazyVGrid(columns: Array(repeating: GridItem(.fixed(36)), count: 6), spacing: 5) {
                     ForEach(emojis, id: \.self) { item in
                         Button { emoji = item; selectTool(.emoji); showEmoji = false } label: {
-                            Text(item).font(.system(size: 21)).frame(width: 27, height: 27)
+                            Text(item).font(.system(size: 25)).frame(width: 36, height: 36).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                 }.padding(9)
             }
             Divider().padding(.horizontal, 4)
-            icon("arrow.uturn.backward", title: "Отменить") { document.undo(); clearSelection() }
+            icon("arrow.uturn.backward", title: "Отменить", size: toolSize) { document.undo(); clearSelection() }
                 .disabled(document.undoStack.isEmpty || labelFocused)
                 .keyboardShortcut("z", modifiers: [.command])
-            icon("arrow.uturn.forward", title: "Повторить") { document.redo(); clearSelection() }
+            icon("arrow.uturn.forward", title: "Повторить", size: toolSize) { document.redo(); clearSelection() }
                 .disabled(document.redoStack.isEmpty || labelFocused)
                 .keyboardShortcut("z", modifiers: [.command, .shift])
         }
     }
 
     private func quickColor(_ color: Ink) -> some View {
-        Button { setInk(color) } label: { swatch(color).frame(width: 16, height: 16) }
+        Button { setInk(color) } label: { swatch(color).frame(width: smallTarget, height: smallTarget).contentShape(Rectangle()) }
             .buttonStyle(.plain).help(color.title).accessibilityLabel(color.title)
     }
     private func quickEmoji(_ value: String) -> some View {
         Button { emoji = value; selectTool(.emoji) } label: {
-            Text(value).font(.system(size: 12)).frame(width: 17, height: 17)
+            Text(value).font(.system(size: 20)).frame(width: smallTarget, height: smallTarget).contentShape(Rectangle())
                 .background(tool == .emoji && emoji == value ? .white.opacity(0.17) : .clear, in: RoundedRectangle(cornerRadius: 4))
         }.buttonStyle(.plain).help(value).accessibilityLabel("Эмодзи " + value)
     }
     private func swatch(_ color: Ink) -> some View {
-        Circle().fill(color.color).frame(width: 14, height: 14)
+        Circle().fill(color.color).frame(width: 21, height: 21)
             .overlay { Circle().strokeBorder(ink == color ? .white : .black.opacity(0.2), lineWidth: ink == color ? 2 : 1) }
     }
     private func toolButton(_ item: CaptureTool) -> some View {
         Button { selectTool(item) } label: {
-            Image(systemName: item.symbol).font(.system(size: 17, weight: .medium))
-                .frame(width: 34, height: 34)
+            Image(systemName: item.symbol).font(.system(size: 24, weight: .medium))
+                .frame(width: toolSize, height: toolSize)
+                .contentShape(Rectangle())
                 .background(tool == item ? .white.opacity(0.17) : .clear, in: Circle())
         }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
     }
     private func groupButton(current: CaptureTool, choices: [CaptureTool], choose: @escaping (CaptureTool) -> Void) -> some View {
-        Menu {
-            ForEach(choices) { item in Button(item.title, systemImage: item.symbol) { choose(item) } }
+        let group = choices.first ?? current
+        return Button {
+            expandedGroup = expandedGroup == group ? nil : group
         } label: {
-            Image(systemName: current.symbol).font(.system(size: 17, weight: .medium))
-                .frame(width: 34, height: 34)
-                .background(choices.contains(tool) ? .white.opacity(0.17) : .clear, in: Circle())
+            ZStack(alignment: .bottomTrailing) {
+                Image(systemName: current.symbol)
+                    .font(.system(size: 24, weight: .medium))
+                    .frame(width: toolSize, height: toolSize)
+                    .background(choices.contains(tool) ? .white.opacity(0.17) : .clear, in: Circle())
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(4)
+            }.contentShape(Rectangle())
         }
-        .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+        .buttonStyle(.plain)
         .help(choices.map(\.title).joined(separator: " / "))
+        .accessibilityLabel(choices.map(\.title).joined(separator: " / "))
+        .popover(isPresented: Binding(get: { expandedGroup == group }, set: { if !$0 && expandedGroup == group { expandedGroup = nil } }),
+                 arrowEdge: .trailing) {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(choices) { item in
+                    Button {
+                        choose(item)
+                        expandedGroup = nil
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: item.symbol).font(.system(size: 23, weight: .medium)).frame(width: 35)
+                            Text(item.title).font(.system(size: 14))
+                            Spacer()
+                            if tool == item { Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)) }
+                        }.padding(.horizontal, 10).frame(height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                        .background(tool == item ? .white.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }.padding(9).frame(minWidth: 240)
+        }
     }
-    private func icon(_ symbol: String, title: String, action: @escaping () -> Void) -> some View {
+
+    private func icon(_ symbol: String, title: String, size: CGFloat = 38, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 30, height: 30)
+            Image(systemName: symbol).font(.system(size: size >= 50 ? 23 : 19, weight: .medium))
+                .frame(width: size, height: size).contentShape(Rectangle())
         }.buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
 
@@ -276,13 +310,13 @@ struct CaptureEditor: View {
             icon("text.viewfinder", title: "Распознать текст") { recognize() }.disabled(recognizing || anchor != nil)
             if recognizing { ProgressView().controlSize(.small) }
             Button("Сохранить") { save() }.buttonStyle(.plain)
-                .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 6)
+                .font(.system(size: 15, weight: .semibold)).padding(.horizontal, 8).frame(minHeight: 38).contentShape(Rectangle())
                 .keyboardShortcut("s", modifiers: [.command]).disabled(anchor != nil)
             Button {
                 if document.copy() { close() } else { status = "Не удалось скопировать" }
             } label: {
-                Text("Скопировать").font(.system(size: 13, weight: .semibold))
-                    .padding(.horizontal, 15).padding(.vertical, 9)
+                Text("Скопировать").font(.system(size: 15, weight: .semibold))
+                    .padding(.horizontal, 18).padding(.vertical, 11)
                     .foregroundStyle(.white).background(Color(red: 0.02, green: 0.48, blue: 0.98), in: Capsule())
             }.buttonStyle(.plain).keyboardShortcut("c", modifiers: [.command]).disabled(anchor != nil)
         }.padding(5).background(palette, in: Capsule())
