@@ -276,6 +276,23 @@ final class CaptureDocument: ObservableObject {
         return renderer.cgImage
     }
 
+    /// OCR sees only the selected pixels of the flattened screenshot. Crop
+    /// after rendering redactions, and round inward to avoid including pixels
+    /// outside the user's region. The exported PNG composition is unchanged.
+    func recognitionImage(in region: CGRect? = nil) -> CGImage? {
+        guard let region else { return renderedImage(includeComments: false) }
+        let bounds = region.standardized.intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard !bounds.isNull, !bounds.isEmpty,
+              bounds.minX.isFinite, bounds.minY.isFinite, bounds.maxX.isFinite, bounds.maxY.isFinite
+        else { return nil }
+        guard let flattened = renderedImage(includeComments: false) else { return nil }
+        let width = CGFloat(flattened.width), height = CGFloat(flattened.height)
+        let x = ceil(bounds.minX * width), y = ceil(bounds.minY * height)
+        let right = floor(bounds.maxX * width), bottom = floor(bounds.maxY * height)
+        guard right - x >= 2, bottom - y >= 2 else { return nil }
+        return flattened.cropping(to: CGRect(x: x, y: y, width: right - x, height: bottom - y))
+    }
+
     func pngData(includeComments: Bool = true) -> Data? {
         guard let image = renderedImage(includeComments: includeComments) else { return nil }
         let data = NSMutableData()

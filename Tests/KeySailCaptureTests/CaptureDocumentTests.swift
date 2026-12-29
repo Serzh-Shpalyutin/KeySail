@@ -97,4 +97,40 @@ struct CaptureDocumentTests {
         #expect(pixels[offset] == 0 && pixels[offset+1] == 0 && pixels[offset+2] == 0 && pixels[offset+3] == 255)
         #expect(flattened.width == 120)
     }
+
+    @Test func recognitionCropsOnlySelectedPixelsAndIncludesRedactions() throws {
+        // Four synthetic quadrants avoid any dependence on OCR accuracy or device locale.
+        let c = try #require(CGContext(data: nil, width: 120, height: 100, bitsPerComponent: 8,
+                           bytesPerRow: 480, space: CGColorSpaceCreateDeviceRGB(),
+                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        c.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        c.fill(CGRect(x: 0, y: 50, width: 60, height: 50))
+        c.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        c.fill(CGRect(x: 60, y: 50, width: 60, height: 50))
+        c.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
+        c.fill(CGRect(x: 0, y: 0, width: 60, height: 50))
+        c.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        c.fill(CGRect(x: 60, y: 0, width: 60, height: 50))
+        let doc = CaptureDocument(image: try #require(c.makeImage()))
+        let region = CGRect(x: 0.1, y: 0.1, width: 0.2, height: 0.2)
+        let cropped = try #require(doc.recognitionImage(in: region))
+        #expect(cropped.width == 24 && cropped.height == 20)
+        func pixel(_ image: CGImage) throws -> [UInt8] {
+            let buffer = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+                                               bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            buffer.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let p = try #require(buffer.data).assumingMemoryBound(to: UInt8.self)
+            return Array(UnsafeBufferPointer(start: p, count: 4))
+        }
+        #expect(try pixel(cropped) == [255, 0, 0, 255])
+        let bottomRight = try #require(doc.recognitionImage(in: CGRect(x: 0.6, y: 0.6, width: 0.2, height: 0.2)))
+        #expect(try pixel(bottomRight) == [255, 255, 255, 255])
+        doc.add(CaptureMark(tool: .redact, points: [CGPoint(x: 0.05, y: 0.05), CGPoint(x: 0.35, y: 0.35)]))
+        let hidden = try #require(doc.recognitionImage(in: region))
+        #expect(try pixel(hidden) == [0, 0, 0, 255])
+        #expect(doc.recognitionImage(in: CGRect(x: 1.1, y: 1.1, width: 0.2, height: 0.2)) == nil)
+        #expect(doc.recognitionImage(in: .zero) == nil)
+        #expect(doc.recognitionImage()?.width == 120)
+    }
 }

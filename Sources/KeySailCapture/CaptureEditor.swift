@@ -25,6 +25,8 @@ struct CaptureEditor: View {
     @State private var label = ""
     @State private var status = ""
     @State private var recognizing = false
+    @State private var selectingOCR = false
+    @State private var ocrSelection: CGRect?
     @State private var showRecognition = false
     @State private var recognized = ""
     @State private var showColors = false
@@ -70,7 +72,16 @@ struct CaptureEditor: View {
                             .foregroundStyle(.white.opacity(0.8))
                         preview(size: size)
                         actions
-                        if !status.isEmpty {
+                        if selectingOCR {
+                            HStack(spacing: 10) {
+                                Text("Выдели область текста").font(.caption.weight(.medium))
+                                Button("Весь снимок") { recognize(region: nil) }.buttonStyle(.borderless)
+                                Button("Отмена") { cancelOCRSelection() }.buttonStyle(.borderless)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(8)
+                            .background(palette, in: Capsule())
+                        } else if !status.isEmpty {
                             Text(status).font(.caption).foregroundStyle(.white.opacity(0.92))
                         }
                     }
@@ -82,7 +93,11 @@ struct CaptureEditor: View {
         }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
-        .onExitCommand { if anchor != nil { cancelText() } else { close() } }
+        .onExitCommand {
+            if selectingOCR { cancelOCRSelection() }
+            else if anchor != nil { cancelText() }
+            else { close() }
+        }
         .onDeleteCommand { deleteSelected() }
         .sheet(isPresented: $showRecognition) {
             VStack(alignment: .leading, spacing: 12) {
@@ -113,7 +128,21 @@ struct CaptureEditor: View {
                     .onChanged { updateDrag($0, size: size) }
                     .onEnded { finishDrag($0, size: size) })
             Rectangle().strokeBorder(.white.opacity(0.55), lineWidth: 1).allowsHitTesting(false)
-            if let mark = draft ?? selected, tool == .select {
+            if let selection = ocrSelection, selectingOCR || recognizing {
+                let rect = CGRect(x: selection.minX * size.width, y: selection.minY * size.height,
+                                  width: selection.width * size.width, height: selection.height * size.height)
+                Path { path in
+                    path.addRect(CGRect(origin: .zero, size: size))
+                    path.addRect(rect)
+                }.fill(.black.opacity(0.28), style: FillStyle(eoFill: true)).allowsHitTesting(false)
+                Path { $0.addRect(rect) }
+                    .stroke(.black.opacity(0.8), style: StrokeStyle(lineWidth: 3, dash: [5, 4]))
+                    .allowsHitTesting(false)
+                Path { $0.addRect(rect) }
+                    .stroke(.white, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                    .allowsHitTesting(false)
+            }
+            if let mark = draft ?? selected, tool == .select, !selectingOCR, !recognizing {
                 let bounds = mark.displayBounds(in: size)
                 Path { p in p.addRect(bounds) }.stroke(.white.opacity(0.9), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                     .allowsHitTesting(false)
@@ -307,7 +336,11 @@ struct CaptureEditor: View {
                 icon("trash", title: "Удалить объект") { deleteSelected() }
                 Divider().frame(height: 20)
             }
-            icon("text.viewfinder", title: "Распознать текст") { recognize() }.disabled(recognizing || anchor != nil)
+            icon("text.viewfinder", title: "Выделить область для распознавания текста") {
+                if selectingOCR { cancelOCRSelection() } else { beginOCRSelection() }
+            }
+            .background(selectingOCR ? .white.opacity(0.18) : .clear, in: Circle())
+            .disabled(recognizing || anchor != nil)
             if recognizing { ProgressView().controlSize(.small) }
             Button("Сохранить") { save() }.buttonStyle(.plain)
                 .font(.system(size: 15, weight: .semibold)).padding(.horizontal, 8).frame(minHeight: 38).contentShape(Rectangle())
@@ -331,6 +364,7 @@ struct CaptureEditor: View {
         selectedID = nil; moveOriginal = nil; draft = nil; resizing = false
     }
     private func selectTool(_ item: CaptureTool) {
+        if selectingOCR { cancelOCRSelection() }
         cancelText(); clearSelection(); tool = item
     }
     private func setInk(_ color: Ink) {
@@ -362,7 +396,27 @@ struct CaptureEditor: View {
         cancelText()
     }
 
+    private func beginOCRSelection() {
+        clearSelection()
+        cancelText()
+        status = ""
+        ocrSelection = nil
+        selectingOCR = true
+    }
+    private func cancelOCRSelection() {
+        selectingOCR = false
+        ocrSelection = nil
+    }
+    private func updateOCRSelection(_ event: DragGesture.Value, size: CGSize) {
+        let start = normalized(event.startLocation, in: size)
+        let end = normalized(event.location, in: size)
+        ocrSelection = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                              width: abs(end.x-start.x), height: abs(end.y-start.y))
+    }
+
     private func updateDrag(_ event: DragGesture.Value, size: CGSize) {
+        guard !recognizing else { return }
+        if selectingOCR { updateOCRSelection(event, size: size); return }
         guard anchor == nil, ![.text, .comment, .emoji].contains(tool) else { return }
         let start = normalized(event.startLocation, in: size)
         var next = normalized(event.location, in: size)
@@ -403,6 +457,17 @@ struct CaptureEditor: View {
     }
 
     private func finishDrag(_ event: DragGesture.Value, size: CGSize) {
+        guard !recognizing else { return }
+        if selectingOCR {
+            updateOCRSelection(event, size: size)
+            guard let region = ocrSelection,
+                  region.width * size.width >= 4, region.height * size.height >= 4 else {
+                ocrSelection = nil
+                return
+            }
+            recognize(region: region)
+            return
+        }
         guard anchor == nil else { return }
         if tool == .text || tool == .comment {
             anchor = normalized(event.location, in: size); label = ""; labelFocused = true
@@ -434,12 +499,18 @@ struct CaptureEditor: View {
             panel.beginSheetModal(for: window, completionHandler: finish)
         } else { finish(panel.runModal()) }
     }
-    private func recognize() {
-        guard !recognizing, let image = document.renderedImage(includeComments: false) else { return }
+    private func recognize(region: CGRect?) {
+        guard !recognizing else { return }
+        guard let image = document.recognitionImage(in: region) else {
+            status = "Не удалось выделить область"
+            return
+        }
+        selectingOCR = false
+        ocrSelection = region
         recognizing = true
         status = ""
         Task {
-            defer { recognizing = false }
+            defer { recognizing = false; ocrSelection = nil }
             do {
                 recognized = try await Task.detached(priority: .userInitiated) {
                     let request = VNRecognizeTextRequest()
