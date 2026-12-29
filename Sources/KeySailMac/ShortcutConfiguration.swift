@@ -2,7 +2,7 @@ import Carbon
 import Foundation
 
 public enum ShortcutAction: UInt32, CaseIterable, Codable, Hashable, Sendable, Identifiable {
-    case convert = 1, undo, translate, changeCase, toggleLayout, toggleEarly, toggleSpelling, toggleCapitalization, toggleSubstitution
+    case convert = 1, undo, translate, changeCase, toggleLayout, toggleEarly, toggleSpelling, toggleCapitalization, toggleSubstitution, captureScreenshot
     public var id: UInt32 { rawValue }
     public var required: Bool { rawValue <= 4 }
     public var title: String {
@@ -16,6 +16,7 @@ public enum ShortcutAction: UInt32, CaseIterable, Codable, Hashable, Sendable, I
         case .toggleSpelling: "Вкл/выкл исправление опечаток"
         case .toggleCapitalization: "Вкл/выкл капитализацию"
         case .toggleSubstitution: "Вкл/выкл автоподмену"
+        case .captureScreenshot: "Сделать скриншот"
         }
     }
 }

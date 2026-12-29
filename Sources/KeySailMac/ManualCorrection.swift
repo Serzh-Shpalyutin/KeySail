@@ -8,6 +8,7 @@ import KeySailCore
 /// Never stores keyboard events, reads passwords, inspects clipboard or sends text.
 @MainActor
 public final class ManualCorrectionController: ObservableObject {
+    public var onScreenshotRequested: (() -> Void)?
     @Published public private(set) var shortcutBindings: [ShortcutAction: ShortcutChord] = ShortcutChord.defaults
     @Published public private(set) var appExceptions: [AppException] = []
     @Published public private(set) var caseEnabled = false
@@ -480,6 +481,7 @@ public final class ManualCorrectionController: ObservableObject {
         case .toggleSpelling: setSpellingEnabled(!spellingEnabled)
         case .toggleCapitalization: setCapitalizationEnabled(!capitalizationEnabled)
         case .toggleSubstitution: setSubstitutionEnabled(!substitutionEnabled)
+        case .captureScreenshot: onScreenshotRequested?()
         }
     }
 

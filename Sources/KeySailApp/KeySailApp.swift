@@ -4,6 +4,7 @@ import AppKit
 import Combine
 import KeySailMac
 import KeySailCore
+import KeySailCapture
 
 @main
 @MainActor
@@ -21,6 +22,7 @@ struct KeySailApp {
 private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let manual = ManualCorrectionController()
     private let updates = UpdateController()
+    private let screenshots = ScreenshotController()
     private var statusItem: NSStatusItem?
     private var settingsWindow: NSWindow?
     private var welcomeWindow: NSWindow?
@@ -31,6 +33,9 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        screenshots.onPresent = { [weak self] window in self?.present(window) }
+        screenshots.onClose = { [weak self] in self?.restoreAccessoryIfIdle() }
+        manual.onScreenshotRequested = { [weak self] in self?.takeScreenshot() }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.image = brandStatusIcon()
@@ -43,6 +48,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         statusItem = item
         pauseStatusSubscription = manual.$pausedUntil.sink { [weak self] date in
             self?.updateStatusIcon(pausedUntil: date, availableVersion: self?.updates.availableVersion)
+            if date != nil { self?.screenshots.cancelCapture() }
         }
         wakeToken = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
             object: nil, queue: .main) { [weak self] _ in
@@ -72,6 +78,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationWillTerminate(_ notification: Notification) {
         if let wakeToken { NSWorkspace.shared.notificationCenter.removeObserver(wakeToken) }
+        screenshots.cancelCapture()
         manual.disable()
     }
 
@@ -162,6 +169,12 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             menu.addItem(auto)
             menu.addItem(.separator())
         }
+        let captureTitle = manual.shortcutBindings[.captureScreenshot].map { "Сделать скриншот…    " + $0.display } ?? "Сделать скриншот…"
+        let capture = NSMenuItem(title: captureTitle, action: #selector(takeScreenshot), keyEquivalent: "")
+        capture.target = self
+        capture.isEnabled = !manual.isPaused
+        menu.addItem(capture)
+        menu.addItem(.separator())
         let settings = NSMenuItem(title: "Настройки…", action: #selector(showSettings(_:)), keyEquivalent: "")
         settings.target = self
         menu.addItem(settings)
@@ -202,6 +215,10 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
     @objc private func toggleSound() { manual.setSoundEnabled(!manual.soundEnabled) }
     @objc private func checkUpdates() { updates.check() }
     @objc private func toggleUpdateChecks() { updates.setAutomaticChecks(!updates.automaticChecks) }
+    @objc private func takeScreenshot() {
+        guard !manual.isPaused else { return }
+        screenshots.capture()
+    }
     @objc private func quitApp() { NSApp.terminate(nil) }
 
     /// Menu-only operation stays out of Dock and Cmd+Tab. When presenting
@@ -222,7 +239,13 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         guard let closing = notification.object as? NSWindow else { return }
         guard closing === welcomeWindow || closing === settingsWindow else { return }
         let otherWindow = closing === welcomeWindow ? settingsWindow : welcomeWindow
-        if !windowPresented(otherWindow) {
+        if !windowPresented(otherWindow) && !screenshots.isPresented {
+            NSApp.setActivationPolicy(.accessory)
+        }
+    }
+
+    private func restoreAccessoryIfIdle() {
+        if !windowPresented(welcomeWindow) && !windowPresented(settingsWindow) && !screenshots.isPresented {
             NSApp.setActivationPolicy(.accessory)
         }
     }
@@ -255,7 +278,7 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
         if let existing = settingsWindow {
             window = existing
         } else {
-            let controller = NSHostingController(rootView: SettingsPanel(manual: manual, updates: updates, showWelcome: { [weak self] in self?.showWelcome() }))
+            let controller = NSHostingController(rootView: SettingsPanel(manual: manual, updates: updates, showWelcome: { [weak self] in self?.showWelcome() }, takeScreenshot: { [weak self] in self?.takeScreenshot() }))
             window = NSWindow(contentViewController: controller)
             window.title = "Настройки KeySail"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]

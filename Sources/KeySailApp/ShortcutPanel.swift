@@ -21,7 +21,9 @@ struct ShortcutPanel: View {
                     Text("Действия с текстом").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 6)
                     ForEach(ShortcutAction.allCases.filter(\.required)) { item in row(item) }
                     Text("Переключатели автоматики").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
-                    ForEach(ShortcutAction.allCases.filter { !$0.required }) { item in row(item) }
+                    ForEach(ShortcutAction.allCases.filter { !$0.required && $0 != .captureScreenshot }) { item in row(item) }
+                    Text("Скриншотер").font(.caption.weight(.medium)).foregroundStyle(.secondary).padding(.horizontal, 10).padding(.top, 8)
+                    row(.captureScreenshot)
                 }.padding(5)
             }
             .background(SettingsPalette.surface, in: RoundedRectangle(cornerRadius: 10))

@@ -8,7 +8,7 @@ import KeySailMac
 /// are now independent pages with the same controller and stored preferences.
 struct SettingsPanel: View {
     enum Page: String, CaseIterable, Identifiable {
-        case general, translation, exclusions, dictionary, substitutions
+        case general, translation, exclusions, dictionary, substitutions, screenshot
         #if KEYSAIL_DEVELOPER_TOOLS
         case diagnostics
         #endif
@@ -22,6 +22,7 @@ struct SettingsPanel: View {
             case .exclusions: "Исключения"
             case .dictionary: "Словарь"
             case .substitutions: "Автоподмена"
+            case .screenshot: "Скриншотер"
             #if KEYSAIL_DEVELOPER_TOOLS
             case .diagnostics: "Диагностика"
             #endif
@@ -36,6 +37,7 @@ struct SettingsPanel: View {
             case .exclusions: "app.badge.checkmark"
             case .dictionary: "book.closed"
             case .substitutions: "textformat.abc"
+            case .screenshot: "camera.viewfinder"
             #if KEYSAIL_DEVELOPER_TOOLS
             case .diagnostics: "waveform.path.ecg"
             #endif
@@ -47,6 +49,7 @@ struct SettingsPanel: View {
     @ObservedObject var manual: ManualCorrectionController
     @ObservedObject var updates: UpdateController
     var showWelcome: () -> Void
+    var takeScreenshot: () -> Void
     @State private var showReport = false
     @State private var page: Page = .general
     @State private var confirmReset = false
@@ -152,6 +155,21 @@ struct SettingsPanel: View {
                 ShortcutPanel(manual: manual)
             }.disabled(manual.isPaused)
         case .translation: translationPage.disabled(manual.isPaused)
+        case .screenshot:
+            VStack(alignment: .leading, spacing: 12) {
+                card {
+                    row("Захват области или окна", detail: "Выдели нужную область мышью; пробел переключает выбор окна.") {
+                        Button("Сделать скриншот", action: takeScreenshot).buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                    divider
+                    row("Горячая клавиша", detail: manual.shortcutText(.captureScreenshot)) {
+                        Button("Настроить") { page = .shortcuts }.controlSize(.small)
+                    }
+                    divider
+                    row("Редактор", detail: "Рисование, фигуры, текст, комментарии, скрытие данных и OCR.") { Image(systemName: "pencil.and.outline").foregroundStyle(.secondary) }
+                }
+                Text("Разрешение на запись экрана запрашивается только при первом захвате. Скриншоты обрабатываются локально, без автоматической загрузки или истории.").font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }.disabled(manual.isPaused)
         case .exclusions: AppExceptionsPanel(manual: manual).disabled(manual.isPaused)
         case .dictionary:
             VStack(alignment: .leading, spacing: 12) {
