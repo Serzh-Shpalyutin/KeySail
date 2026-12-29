@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 
@@ -76,11 +77,33 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
             + [ShortcutKey.choices.first { $0.code == keyCode }?.title ?? "?"]
     }
     public var display: String { keys.joined() }
+
+    /// AppKit draws the accelerator in its native right-aligned menu column.
+    public var menuKeyEquivalent: String {
+        guard let title = ShortcutKey.choices.first(where: { $0.code == keyCode })?.title else { return "" }
+        if title == "Пробел" { return " " }
+        if title.hasPrefix("F"), let number = Int(title.dropFirst()), (1...12).contains(number),
+           let scalar = UnicodeScalar(Int(NSF1FunctionKey) + number - 1) {
+            return String(scalar)
+        }
+        return title.lowercased()
+    }
+
+    public var menuModifierMask: NSEvent.ModifierFlags {
+        var mask: NSEvent.ModifierFlags = []
+        if modifiers.contains(.control) { mask.insert(.control) }
+        if modifiers.contains(.option) { mask.insert(.option) }
+        if modifiers.contains(.shift) { mask.insert(.shift) }
+        if modifiers.contains(.command) { mask.insert(.command) }
+        return mask
+    }
+    public static let screenshotDefault = Self(keyCode: UInt32(kVK_ANSI_S), modifiers: [.control, .option])!
     public static let defaults: [ShortcutAction: Self] = [
         .convert: Self(keyCode: UInt32(kVK_ANSI_K), modifiers: [.control, .option])!,
         .undo: Self(keyCode: UInt32(kVK_ANSI_Z), modifiers: [.control, .option])!,
         .translate: Self(keyCode: UInt32(kVK_ANSI_T), modifiers: [.control, .option])!,
-        .changeCase: Self(keyCode: UInt32(kVK_ANSI_C), modifiers: [.control, .option])!
+        .changeCase: Self(keyCode: UInt32(kVK_ANSI_C), modifiers: [.control, .option])!,
+        .captureScreenshot: screenshotDefault
     ]
 
     public static func validConfiguration(_ bindings: [ShortcutAction: Self]) -> Bool {
@@ -94,6 +117,7 @@ public struct ShortcutChord: Codable, Hashable, Sendable {
 final class ShortcutStore {
     private let defaults: UserDefaults
     private let key = "keysail.shortcuts.v1"
+    private let screenshotMigration = "keysail.shortcuts.captureDefault.v1"
     private(set) var bindings: [ShortcutAction: ShortcutChord]
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -101,6 +125,15 @@ final class ShortcutStore {
            let saved = try? JSONDecoder().decode([ShortcutAction: ShortcutChord].self, from: data),
            ShortcutChord.validConfiguration(saved) { bindings = saved }
         else { bindings = ShortcutChord.defaults }
+        // Existing 0.9.2/0.9.3 installs may have no screenshot shortcut.
+        // Never replace a custom binding or steal a chord assigned to another action.
+        if !defaults.bool(forKey: screenshotMigration) {
+            var next = bindings
+            if next[.captureScreenshot] == nil, !next.values.contains(ShortcutChord.screenshotDefault) {
+                next[.captureScreenshot] = ShortcutChord.screenshotDefault
+            }
+            if save(next) { defaults.set(true, forKey: screenshotMigration) }
+        }
     }
     func save(_ value: [ShortcutAction: ShortcutChord]) -> Bool {
         guard ShortcutChord.validConfiguration(value), let data = try? JSONEncoder().encode(value) else { return false }

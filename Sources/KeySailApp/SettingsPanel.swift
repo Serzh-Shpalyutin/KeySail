@@ -162,7 +162,7 @@ struct SettingsPanel: View {
                         Button("Сделать скриншот", action: takeScreenshot).buttonStyle(.borderedProminent).controlSize(.small)
                     }
                     divider
-                    row("Горячая клавиша", detail: manual.shortcutText(.captureScreenshot)) {
+                    row("Горячая клавиша", detail: manual.shortcutText(.captureScreenshot) + (manual.enabled && manual.shortcutBindings[.captureScreenshot] != nil && !manual.screenshotShortcutActive ? " · занято" : "")) {
                         Button("Настроить") { page = .shortcuts }.controlSize(.small)
                     }
                     divider

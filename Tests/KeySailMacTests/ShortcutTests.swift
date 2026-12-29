@@ -1,3 +1,4 @@
+import AppKit
 import Carbon
 import Foundation
 import Testing
@@ -29,6 +30,41 @@ struct ShortcutTests {
         #expect(!store.save(bindings))
         #expect(store.save(ShortcutChord.defaults))
         #expect(ShortcutStore(defaults: defaults).bindings == ShortcutChord.defaults)
+    }
+
+    @Test
+    func screenshotDefaultMigrationAndMenuAccelerator() throws {
+        let suite = "local.keysail.test.captureMigration." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var old = ShortcutChord.defaults
+        old.removeValue(forKey: .captureScreenshot)
+        defaults.set(try JSONEncoder().encode(old), forKey: "keysail.shortcuts.v1")
+        let store = ShortcutStore(defaults: defaults)
+        let chord = try #require(store.bindings[.captureScreenshot])
+        #expect(chord.display == "⌃⌥S")
+        #expect(chord.menuKeyEquivalent == "s")
+        #expect(chord.menuModifierMask == [.control, .option])
+        #expect(store.save(old))
+        #expect(ShortcutStore(defaults: defaults).bindings[.captureScreenshot] == nil)
+    }
+
+    @Test
+    func migrationPreservesOccupiedAndCustomChords() throws {
+        let suite = "local.keysail.test.captureCollision." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var old = ShortcutChord.defaults
+        old.removeValue(forKey: .captureScreenshot)
+        old[.toggleSpelling] = ShortcutChord.screenshotDefault
+        defaults.set(try JSONEncoder().encode(old), forKey: "keysail.shortcuts.v1")
+        #expect(ShortcutStore(defaults: defaults).bindings == old)
+        let custom = try #require(ShortcutChord(keyCode: UInt32(kVK_F9), modifiers: [.control, .option]))
+        old[.captureScreenshot] = custom
+        defaults.removeObject(forKey: "keysail.shortcuts.captureDefault.v1")
+        defaults.set(try JSONEncoder().encode(old), forKey: "keysail.shortcuts.v1")
+        #expect(ShortcutStore(defaults: defaults).bindings == old)
+        #expect(custom.menuKeyEquivalent.unicodeScalars.first?.value == UInt32(NSF9FunctionKey))
     }
 
     @Test

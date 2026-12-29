@@ -86,7 +86,7 @@ struct ShortcutPanel: View {
                 error = manual.resetShortcuts()
                 if error == nil { select(action) }
             }
-        } message: { Text("Пользовательские сочетания будут заменены стандартными; дополнительные переключатели отключатся.") }
+        } message: { Text("Пользовательские сочетания будут заменены стандартными, включая ⌃⌥S для скриншота; дополнительные переключатели отключатся.") }
     }
 
     private func row(_ item: ShortcutAction) -> some View {

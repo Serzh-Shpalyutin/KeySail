@@ -172,8 +172,14 @@ private final class KeySailDelegate: NSObject, NSApplicationDelegate, NSMenuDele
             menu.addItem(auto)
             menu.addItem(.separator())
         }
-        let captureTitle = manual.shortcutBindings[.captureScreenshot].map { "Сделать скриншот…    " + $0.display } ?? "Сделать скриншот…"
-        let capture = NSMenuItem(title: captureTitle, action: #selector(takeScreenshot), keyEquivalent: "")
+        let capture = NSMenuItem(title: "Сделать скриншот…", action: #selector(takeScreenshot), keyEquivalent: "")
+        if let chord = manual.shortcutBindings[.captureScreenshot] {
+            capture.keyEquivalent = chord.menuKeyEquivalent
+            capture.keyEquivalentModifierMask = chord.menuModifierMask
+            if manual.enabled && !manual.screenshotShortcutActive {
+                capture.toolTip = "Глобальное сочетание занято; выбери другое в настройках."
+            }
+        }
         capture.target = self
         capture.isEnabled = !manual.isPaused
         menu.addItem(capture)

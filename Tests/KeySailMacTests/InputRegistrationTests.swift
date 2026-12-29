@@ -29,6 +29,7 @@ private final class RegistrationFixture: RegisteredShortcuts {
     var actions: [(ShortcutAction) -> Void] = []
     var cleanups = 0
     var rejectInstall = false
+    var rejectScreenshot = false
     var conflict: HotKeys.Failure?
     var free = true
     var listen = true
@@ -65,6 +66,7 @@ private final class RegistrationFixture: RegisteredShortcuts {
     }
 
     func set(_ action: ShortcutAction, chord: ShortcutChord?) throws {
+        if action == .captureScreenshot, rejectScreenshot { throw HotKeys.Failure.registration }
         if let conflict { throw conflict }
         keys[action] = chord
     }
@@ -114,11 +116,33 @@ struct InputRegistrationTests {
         c.refreshPermission()
         c.refreshPermission()
         #expect(c.enabled && c.caseEnabled && f.actions.count == 2)
-        #expect(Set(f.keys.keys) == [.convert, .undo, .changeCase])
+        #expect(Set(f.keys.keys) == [.convert, .undo, .changeCase, .captureScreenshot])
         f.actions[0](.undo)
         #expect(!c.message.contains("Нет недавнего"))
         f.actions[1](.undo)
         #expect(c.message.contains("Нет недавнего"))
+    }
+
+    @Test func screenshotConflictDoesNotDisableLayoutShortcuts() {
+        let f = RegistrationFixture()
+        f.rejectScreenshot = true
+        let c = f.controller([.manualLayout, .layout])
+        defer { f.finish(c) }
+        c.refreshPermission()
+        #expect(c.enabled && c.automaticEnabled)
+        #expect(!c.screenshotShortcutActive)
+        #expect(f.keys[.convert] != nil && f.keys[.undo] != nil)
+        #expect(f.keys[.captureScreenshot] == nil)
+        #expect(c.shortcutBindings[.captureScreenshot] == ShortcutChord.screenshotDefault)
+        f.rejectScreenshot = false
+        #expect(c.beginShortcutRecording())
+        #expect(c.endShortcutRecording())
+        #expect(c.screenshotShortcutActive)
+        #expect(f.keys[.captureScreenshot] == ShortcutChord.screenshotDefault)
+        var invoked = 0
+        c.onScreenshotRequested = { invoked += 1 }
+        f.actions.last?(.captureScreenshot)
+        #expect(invoked == 1)
     }
 
     @Test func shortcutCollisionRollbackAndRecordingInterruption() throws {

@@ -31,6 +31,7 @@ final class InputRegistration {
     private var capture: Any?
     private var generation = 0
     private(set) var recording = false
+    private(set) var screenshotRegistered = false
     var active: Bool { hotKeys != nil }
     var bindings: Bindings { shortcutStore.bindings }
 
@@ -52,10 +53,16 @@ final class InputRegistration {
         guard !active, !recording else { throw HotKeys.Failure.registration }
         generation &+= 1
         let current = generation
-        hotKeys = try install(activeShortcuts(bindings, features: features)) { [weak self] action in
+        // The new optional capture chord must never prevent older input
+        // functions from starting, even if a different app owns that chord.
+        var desired = activeShortcuts(bindings, features: features)
+        let screenshot = desired.removeValue(forKey: .captureScreenshot)
+        hotKeys = try install(desired) { [weak self] action in
             guard let self, self.generation == current, self.active, !self.recording else { return }
+            guard action != .captureScreenshot || self.screenshotRegistered else { return }
             handle(action)
         }
+        registerScreenshotIfAvailable(screenshot)
         activation = center.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil, queue: .main
@@ -67,6 +74,15 @@ final class InputRegistration {
         }
     }
 
+    private func registerScreenshotIfAvailable(_ chord: ShortcutChord?) {
+        screenshotRegistered = false
+        guard let chord, let hotKeys else { return }
+        do {
+            try hotKeys.set(.captureScreenshot, chord: chord)
+            screenshotRegistered = true
+        } catch { /* Existing registrations remain intact; configured chord is retained. */ }
+    }
+
     func stop() {
         generation &+= 1
         stopCapture()
@@ -74,6 +90,7 @@ final class InputRegistration {
         activation = nil
         hotKeys?.clean()
         hotKeys = nil
+        screenshotRegistered = false
     }
 
     isolated deinit { stop() }
@@ -86,6 +103,7 @@ final class InputRegistration {
     func beginRecording() -> Bool {
         guard !recording else { return false }
         do { try hotKeys?.replace([:]) } catch { return false }
+        screenshotRegistered = false
         recording = true
         return true
     }
@@ -127,7 +145,10 @@ final class InputRegistration {
         guard recording else { return true }
         stopCapture()
         do {
-            try hotKeys?.replace(activeShortcuts(bindings, features: features))
+            var desired = activeShortcuts(bindings, features: features)
+            let screenshot = desired.removeValue(forKey: .captureScreenshot)
+            try hotKeys?.replace(desired)
+            registerScreenshotIfAvailable(screenshot)
             return true
         } catch {
             stop()
@@ -161,21 +182,26 @@ final class InputRegistration {
         {
             return "Сочетание занято системой или другим приложением."
         }
-        return installShortcuts(next, features: features)
+        return installShortcuts(next, features: features, retryScreenshot: action == .captureScreenshot)
     }
 
-    func installShortcuts(_ next: Bindings, features: Set<AppFeature>) -> String? {
+    func installShortcuts(_ next: Bindings, features: Set<AppFeature>, retryScreenshot: Bool = true) -> String? {
         guard !recording, ShortcutChord.validConfiguration(next) else { return "Заверши запись сочетания." }
+        var desired = activeShortcuts(next, features: features)
+        if !retryScreenshot, !screenshotRegistered { desired.removeValue(forKey: .captureScreenshot) }
+        var previous = activeShortcuts(bindings, features: features)
+        if !screenshotRegistered { previous.removeValue(forKey: .captureScreenshot) }
         do {
-            try hotKeys?.replace(activeShortcuts(next, features: features))
+            try hotKeys?.replace(desired)
         } catch HotKeys.Failure.restoration {
             stop()
             return "Не удалось восстановить клавиши. Режимы приостановлены; включи их заново."
         } catch { return "Сочетание занято системой или другим приложением. Прежние клавиши сохранены." }
         guard shortcutStore.save(next) else {
-            do { try hotKeys?.replace(activeShortcuts(bindings, features: features)) } catch { stop() }
+            do { try hotKeys?.replace(previous) } catch { stop() }
             return "Не удалось сохранить сочетания."
         }
+        screenshotRegistered = active && desired[.captureScreenshot] != nil
         return nil
     }
 }

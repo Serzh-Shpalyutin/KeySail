@@ -383,6 +383,8 @@ public final class ManualCorrectionController: ObservableObject {
         }
     }
 
+    public var screenshotShortcutActive: Bool { registration.screenshotRegistered }
+
     public func shortcutKeys(_ action: ShortcutAction) -> [String] {
         shortcutBindings[action]?.keys ?? ["Не задано"]
     }
